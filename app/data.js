@@ -21,19 +21,21 @@ window.DATA = {
     Mobile: "var(--blue-500)", AI: "var(--green-500)",
   },
   // global folder tree; kb: true/false overrides the parent, missing = inherited
-  // project: set on project folders (target date + milestones)
+  // project: set on project folders ({ target })
   folders: [],
   todos: [],
   // personal notifications from the app itself (no collaboration yet)
   inbox: [],
   pages: [],
-  // goals: { id, title, desc, page, h (column id), conf, folder } — page and column come from hzPages
+  // goals: { id, title, desc, page, h (column id), conf, folder, target (ISO, optional) } — page and column come from hzPages
   horizons: [],
   // horizon pages: { id, name, cols: [{ id, name, sub }] } — any number of pages and columns; empty = one default page
   hzPages: [],
   // timelines: { id, name, start, end (ISO days), folder } — shown as bars in Plan › Timelines
   timelines: [],
   timeEntries: [],
+  // time log: { id, date (ISO), min, folder | todo | deck, note } — drawn as small bars on each folder's timeline
+  timeLog: [],
   notes: [],
   canvases: [],
   stickies: [],

@@ -1,6 +1,6 @@
 // Chameleon workspace — double navigation shell (product rail + contextual sidebar)
 (function () {
-  const TODAY = new Date(2026, 9, 13); // prototype "today" so due-date groups stay meaningful
+  const TODAY = (n => new Date(n.getFullYear(), n.getMonth(), n.getDate()))(new Date()); // today at midnight
   const root = document.getElementById("root");
 
   /* ---------- persistence (per-viewer convenience only) ---------- */
@@ -11,7 +11,13 @@
   // all data is kept in the browser so edits survive a reload; a newer data.js version replaces older saves
   const saved = store.get("data", null);
     const D = saved && saved.version === window.DATA.version ? saved : window.DATA;
+  // demo.js: a sample folder is added once, next to what is already there; deleting it later does not bring it back
+  if (window.DEMO && !(D.demosAdded || []).includes(window.DEMO.id)) {
+    Object.entries(window.DEMO.items).forEach(([k, list]) => { D[k] = (D[k] || []).concat(list); });
+    D.demosAdded = (D.demosAdded || []).concat(window.DEMO.id);
+  }
   D.timelines = D.timelines || []; // added after version 4; older saves start without timelines
+  D.folders.forEach(f => { if (f.project) delete f.project.milestones; }); // milestones are gone; project folders keep their target date
   // horizon pages added after version 4: older saves get the Now / Next / Later page, and every goal sits on a page and column that exists
   if (!D.hzPages || !D.hzPages.length) D.hzPages = [{ id: "hz-main", name: "Horizons", cols: [{ id: "now", name: "Now", sub: "This quarter" }, { id: "next", name: "Next", sub: "Next quarter" }, { id: "later", name: "Later", sub: "6–12 months" }] }];
   D.horizons.forEach(g => { const p = D.hzPages.find(x => x.id === g.page) || D.hzPages[0]; g.page = p.id; if (!p.cols.some(c => c.id === g.h)) g.h = p.cols[0].id; });
@@ -53,7 +59,7 @@
   const initials = n => n.split(" ").map(p => p[0]).join("").slice(0, 2).toUpperCase();
   const av = (n, s = 20) => `<span class="av" title="${esc(n)}" style="width:${s}px;height:${s}px;font-size:${Math.round(s * .45)}px;background:${D.people[n] || "var(--gray-6)"}">${initials(n)}</span>`;
   const prio = id => D.priorities.find(p => p.id === id) || D.priorities[0];
-  const parseDue = d => { if (!d) return null; const [day, mon] = d.split(" "); const m = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ").indexOf(mon); return new Date(2026, m, +day); };
+  const parseDue = d => { if (!d) return null; const [day, mon] = d.split(" "); const m = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ").indexOf(mon), y = TODAY.getFullYear(), diff = (new Date(y, m, +day) - TODAY) / 864e5; return new Date(diff < -183 ? y + 1 : diff > 183 ? y - 1 : y, m, +day); }; // due dates carry no year: the one within half a year of today
   const dayDiff = d => Math.round((parseDue(d) - TODAY) / 864e5);
   const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"; // shortcut modifier label
   const kbd = keys => keys.map(k => `<span class="kbd">${k}</span>`).join("");
@@ -70,7 +76,8 @@
   const TYPES = {
     todo: { fam: "plan", label: "ToDo", plural: "ToDos", icon: x => x.done ? "circle-check" : "circle", list: () => D.todos, name: x => x.text, route: () => "pin/todos" },
     event: { fam: "plan", label: "Event", plural: "Events", icon: x => x.type === "focus" ? "headphones" : "calendar", list: () => D.events, name: x => x.title || "(No title)", route: () => "pin/calendar" },
-    timeline: { fam: "plan", label: "Timeline", plural: "Timelines", icon: () => "chart-gantt", list: () => D.timelines, name: x => x.name, route: () => "plan/timelines" },
+    // stored as "timelines": a phase is a date range inside a folder's timeline
+    timeline: { fam: "plan", label: "Phase", plural: "Phases", icon: x => x.done ? "circle-check" : "chart-gantt", list: () => D.timelines, name: x => x.name, route: () => "plan/timelines" },
     goal: { fam: "plan", label: "Goal", plural: "Goals", icon: () => "telescope", list: () => D.horizons, name: x => x.title, route: x => "plan/horizons/" + hzPage(x.page).id },
     note: { fam: "content", label: "Note", plural: "Notes", icon: () => "file-text", list: () => D.notes, name: x => x.title || "Untitled", route: x => "work/notes/" + x.id },
     canvas: { fam: "content", label: "Canvas", plural: "Canvases", icon: () => "layout-dashboard", list: () => D.canvases, name: x => x.name, route: x => "work/canvas/" + x.id },
@@ -274,9 +281,9 @@
   // short, type-specific detail shown next to an element in tables
   function itemDetail(t, x) {
     if (t === "todo") { if (x.done) return "Done"; if (!x.due) return "No date"; const dd = dayDiff(x.due); return `<span style="${dd < 0 ? "color:var(--danger)" : ""}">${x.due}</span>`; }
-    if (t === "goal") return esc((D.hzPages.length > 1 ? hzPage(x.page).name + " · " : "") + hzCol(x).name);
+    if (t === "goal") return esc((D.hzPages.length > 1 ? hzPage(x.page).name + " · " : "") + hzCol(x).name + (x.target ? " · " + fmtShort(x.target) : ""));
     if (t === "event") return fmtShort(x.date) + (x.endDate ? " – " + fmtShort(x.endDate) : "");
-    if (t === "timeline") return fmtShort(x.start) + " – " + fmtShort(x.end);
+    if (t === "timeline") return x.done ? "Done" : fmtShort(x.start) + " – " + fmtShort(x.end);
     if (t === "deck") return x.cards.length + " cards";
     if (t === "canvas") return x.items.length + " items";
     if (t === "file") return x.size;
@@ -323,8 +330,8 @@
       + (f.project ? `<span class="chip" data-a="fsettings:${id}">${ic("folder-kanban", 12)}Project</span>` : "");
     let proj = "";
     if (f.project) {
-      const ts = deepItems(id, ["todo"]).map(i => i.x), next = (f.project.milestones || [])[0];
-      proj = `<div class="stats fd-stats">${stat(projProgress(f) + "%", "Progress", "chart-no-axes-column")}${stat(ts.filter(t => !t.done).length, "Open ToDos", "circle")}${stat(esc(f.project.target || "–"), "Target", "target")}${stat(next ? esc(next.name) : "–", next ? "Milestone · ends " + esc(next.end) : "No milestone", "flag")}</div>
+      const ts = deepItems(id, ["todo"]).map(i => i.x);
+      proj = `<div class="stats fd-stats">${stat(projProgress(f) + "%", "Progress", "chart-no-axes-column")}${stat(ts.filter(t => !t.done).length, "Open ToDos", "circle")}${stat(esc(f.project.target || "–"), "Target", "target")}${stat(ts.filter(t => t.done).length, "Done ToDos", "circle-check")}</div>
         <div class="bar fd-bar"><span style="width:${projProgress(f)}%"></span></div>`;
     }
     const subRows = sub.map(k => { const p = deepItems(k.id, famTypes("plan")).length, c = deepItems(k.id, famTypes("content")).length;
@@ -332,14 +339,17 @@
         <span class="coll-name">${folderIcon(k)}<span>${esc(k.name)}</span>${kbState(k).on ? ic("library-big", 12, "var(--text-tertiary)") : ""}</span>
         <span class="mono" style="color:var(--text-tertiary)">${p} plan</span><span class="mono" style="color:var(--text-tertiary)">${c} content</span>
         <button class="ib sm" data-a="fmenu:${k.id}" title="More">${ic("ellipsis", 14)}</button></div>`; }).join("");
-    // tabs: Plan (default) · Content · Folders — one area at a time
-    const tab = ["plan", "content", "folders"].includes(S.ftab) ? S.ftab : "plan";
+    // tabs: Plan (default) · Timeline · Content · Folders — one area at a time; the timeline covers the folder and its subfolders
+    const tab = ["plan", "timeline", "content", "folders"].includes(S.ftab) ? S.ftab : "plan", tree = subtreeIds(id);
     const tabBtn = (k, label, n) => `<button class="tab${tab === k ? " active" : ""}" data-a="ftab:${k}" role="tab" aria-selected="${tab === k}">${label}<span class="mono">${n}</span></button>`;
     const empty = (icon, hint) => `<div class="box ibx-empty fd-empty">${ic(icon, 16, "var(--text-tertiary)")}${hint}</div>`;
     const panel = tab === "folders" ? (sub.length ? `<div class="coll-table fd-area">${subRows}</div>` : empty("folder-plus", "No subfolders yet."))
+      : tab === "timeline" ? `<div class="fd-area fd-tl">${tlToolbar(false)}<div class="fd-tl-scroll" data-keepx="f-${id}">${tlChart(tree, f => !!(f && f.id === id), { base: id })}</div></div>`
       : tab === "content" ? (cont.length ? `<div class="coll-table fd-area">${itemGroups(cont)}</div>` : empty("notebook-pen", "No notes, canvases, stickies, decks or files in this folder yet."))
-      : (plan.length ? `<div class="coll-table fd-area">${itemGroups(plan)}</div>` : empty("calendar-check", "No ToDos, events, timelines or goals in this folder yet."));
-    const add = tab === "folders" ? `<button class="btn sm" data-a="newfolder:${id}">${ic("folder-plus", 13)}New folder</button>` : `<button class="btn sm" data-a="qcfam:${tab}|${id}">${ic("plus", 13)}Add</button>`;
+      : (plan.length ? `<div class="coll-table fd-area">${itemGroups(plan)}</div>` : empty("calendar-check", "No ToDos, events, phases or goals in this folder yet."));
+    const add = tab === "folders" ? `<button class="btn sm" data-a="newfolder:${id}">${ic("folder-plus", 13)}New folder</button>`
+      : tab === "timeline" ? `<button class="btn sm" data-a="tl-add:${id}">${ic("plus", 13)}Add</button>`
+      : `<button class="btn sm" data-a="qcfam:${tab}|${id}">${ic("plus", 13)}Add</button>`;
     return header(crumb, { lead: folderIcon(f), actions: `<button class="ib" data-a="fsettings:${id}" title="Folder settings">${ic("settings-2")}</button><button class="ib" data-a="fmenu:${id}" title="More">${ic("ellipsis")}</button>` }) +
       `<div class="scroll"><div class="coll">
         <div class="coll-head"><span class="coll-icon">${folderIcon(f, 24)}</span><h1>${esc(f.name)}</h1>${badges}<span class="spacer"></span>
@@ -347,32 +357,112 @@
           <button class="btn primary" data-a="qc:${id}">${ic("plus", 14)}New</button></div>
         <p class="coll-desc">${f.desc ? esc(f.desc) + " · " : ""}${sub.length} ${sub.length === 1 ? "subfolder" : "subfolders"} · ${plan.length + cont.length} ${plan.length + cont.length === 1 ? "element" : "elements"} here · ${deepItems(id).length} in total</p>
         ${proj}
-        <div class="fd-tabbar" role="tablist">${tabBtn("plan", "Plan", plan.length)}${tabBtn("content", "Content", cont.length)}${tabBtn("folders", "Folders", sub.length)}<span class="spacer"></span>${add}</div>
+        <div class="fd-tabbar" role="tablist">${tabBtn("plan", "Plan", plan.length)}${tabBtn("timeline", "Timeline", tlCount(tree))}${tabBtn("content", "Content", cont.length)}${tabBtn("folders", "Folders", sub.length)}<span class="spacer"></span>${add}</div>
         ${panel}
       </div></div>`;
   }
   // Inbox: a column of widgets the viewer picks, orders and sizes (Customize dialog); layout is kept per browser
-  const IB_ICONS = { reminder: "bell", study: "gallery-vertical-end", milestone: "flag", time: "timer", done: "circle-check", system: "sparkles" };
+  const IB_ICONS = { reminder: "bell", study: "gallery-vertical-end", time: "timer", done: "circle-check", system: "sparkles" };
   const dueLabel = dd => dd < 0 ? `${-dd}d overdue` : dd === 0 ? "Today" : dd === 1 ? "Tomorrow" : `In ${dd}d`;
   // id: [label, description, icon, default width, shown by default]; fixed widgets always span the full width
   const IBX_W = {
     greeting: ["Greeting", "Date, greeting and the one-line status.", "hand", "full", true],
     summary: ["Summary tiles", "Unread, overdue, due today and this week as big numbers.", "layout-grid", "full", true],
+    now: ["Happening now", "Events running at this moment and phases in progress.", "radio", "half", true],
+    ended: ["Ended", "ToDos from the calendar whose time is over: mark them done or give them a new time.", "history", "half", true],
     todos: ["My ToDos", "Open ToDos in tabs: today, upcoming, no date.", "list-checks", "half", true],
     notes: ["Notifications", "Reminders and updates, new ones first.", "bell", "half", true],
-    projects: ["Projects", "Progress, open ToDos, next milestone and target per project.", "folder-kanban", "full", true],
+    projects: ["Projects", "Progress, open and done ToDos and target per project.", "folder-kanban", "full", true],
     days: ["Next 14 days", "How many ToDos are due on each of the next 14 days.", "calendar-days", "half", true],
-    milestones: ["Milestones", "The next milestones across all projects.", "flag", "half", false],
     time: ["Time this week", "Hours logged per day this week.", "timer", "half", true],
     learn: ["Learning", "Flashcards mastered and study time.", "gallery-vertical-end", "half", true],
   };
   const IBX_FIXED = ["greeting"];
   const ibxDefault = () => Object.entries(IBX_W).map(([id, w]) => ({ id, on: w[4], size: w[3] }));
-  // saved layout first (unknown ids dropped), widgets added later go to the end with their defaults
+  // saved layout first (unknown ids dropped), widgets added later join at their default position
   const ibxLoad = () => {
-    const saved = (store.get("ibxLayout", []) || []).filter(w => IBX_W[w.id]);
-    return [...saved, ...ibxDefault().filter(d => !saved.some(w => w.id === d.id))];
+    const saved = (store.get("ibxLayout", []) || []).filter(w => IBX_W[w.id]), out = saved.slice();
+    ibxDefault().forEach((d, i) => { if (!saved.some(w => w.id === d.id)) out.splice(Math.min(i, out.length), 0, d); });
+    return out;
   };
+
+  /* now and ended: what runs at this moment, and what is over and still needs "done" or a new time */
+  const absMin = (date, min) => isoDiff(TODAY_ISO, date) * 1440 + min; // minutes from today 00:00
+  const occSpan = o => o.ev.allDay ? [absMin(o.date, 0), absMin(o.end, 1440)] : [absMin(o.date, o.ev.start || 0), absMin(o.end, o.ev.end || 0)];
+  const spanText = m => m < 60 ? m + " min" : m < 1440 ? Math.round(m / 60) + "h" : Math.round(m / 1440) + "d";
+  const evWhen = o => o.ev.allDay ? (o.end === o.date ? "All day" : fmtShort(o.date) + " – " + fmtShort(o.end)) : fmtT(o.ev.start) + " – " + fmtT(o.ev.end);
+  // phases with dates
+  const tlRanges = () => D.timelines.map(x => ({ k: "phase", x, f: folder(x.folder), name: x.name, a: fromIso(x.start), b: addD(fromIso(x.end), 1), ref: "phase|" + x.id }));
+  function nowItems() {
+    const now = nowMin(), occs = calOccs(TODAY_ISO, TODAY_ISO).filter(o => o.ev.rsvp !== "no").map(o => ({ o, s: occSpan(o) }));
+    const live = occs.filter(({ s }) => s[0] <= now && now < s[1]).sort((a, b) => a.o.ev.allDay - b.o.ev.allDay || a.s[0] - b.s[0]);
+    const next = occs.filter(({ o, s }) => !o.ev.allDay && s[0] > now).sort((a, b) => a.s[0] - b.s[0])[0];
+    const phases = tlRanges().filter(r => !r.x.done && r.a <= TODAY && TODAY < r.b).sort((a, b) => a.b - b.b);
+    return { live, next, phases };
+  }
+  // only open ToDos from the calendar, one row each: a planned one once its last time block is over (one planned again
+  // for later waits), an unplanned one the day after its due date; events and focus time never ask for a review
+  function endedItems() {
+    const now = nowMin(), out = [];
+    D.todos.filter(t => !t.done).forEach(t => {
+      const o = lastBlock(t);
+      if (o) { const end = occSpan(o)[1]; if (end <= now) out.push({ k: "todo", x: t, o, end, ref: "todo|" + t.id }); }
+      else if (t.due && dayDiff(t.due) < 0) out.push({ k: "todo", x: t, end: absMin(dueIso(t), 1440), ref: "todo|" + t.id });
+    });
+    return out.sort((a, b) => b.end - a.end);
+  }
+  // the latest time block of a ToDo in the calendar (as an occurrence), if it has one
+  const lastBlock = t => { const e = D.events.filter(x => x.todo === t.id && !x.rrule).sort((p, q) => p.date < q.date ? 1 : p.date > q.date ? -1 : (q.start || 0) - (p.start || 0))[0]; return e ? occFind(e.id + "@" + e.date) : null; };
+  // a ref from the inbox back to its element: todo|id · event|occurrence key · phase|id
+  function revFind(ref) {
+    const [k, a] = ref.split("|");
+    if (k === "todo") { const x = todo(a); return x && { k, x, o: lastBlock(x), name: x.text }; }
+    if (k === "event") { const o = occFind(a); return o && { k, o, x: o.ev, name: o.ev.title || "(No title)" }; }
+    if (k === "phase") { const x = find("timeline", a); return x && { k, x, name: x.name }; }
+    return null;
+  }
+  const revSnap = () => JSON.stringify({ events: D.events, todos: D.todos, timelines: D.timelines, folders: D.folders });
+  function revDone(ref) {
+    const r = revFind(ref); if (!r) return;
+    const snap = revSnap();
+    r.x.done = true;
+    render(); undoToast(`${r.name} marked done`, snap);
+  }
+  // "Not done": the ToDo gets a new date, a planned one also a new time for its block
+  function openReschedule(ref) {
+    const r = revFind(ref); if (!r || r.k !== "todo") return;
+    const ev = r.o ? r.o.ev : null, date = ev && !ev.allDay && ev.start <= nowMin() ? addIso(TODAY_ISO, 1) : TODAY_ISO;
+    S.rev = { ref };
+    const field = (icon, body) => `<div class="ce-f">${ic(icon, 16, "var(--text-tertiary)")}<div class="ce-fb">${body}</div></div>`;
+    const quick = [["Today", 0], ["Tomorrow", 1], ["In 3 days", 3], ["Next week", 7]].map(([l, n]) => `<button class="chip" data-a="rv-quick:${n}">${l}</button>`).join("");
+    const when = ev && !ev.allDay ? `<input class="input ce-time" id="rv-start" type="time" step="900" value="${minToInput(ev.start)}"><span>–</span><input class="input ce-time" id="rv-end" type="time" step="900" value="${minToInput(ev.end)}">` : "";
+    openLayer(`<div class="dialog rv" role="dialog" aria-modal="true" style="width:min(480px,calc(100vw - 32px))">
+      <div class="dh"><span class="pill-crumb">${ic("circle", 13)}ToDo</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">New time</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
+      <div class="db"><div class="rv-name">${esc(r.name)}</div><p class="rv-hint">Not done — when should it happen instead?</p>
+        ${field("calendar-clock", `<div class="rv-quick">${quick}</div><div class="ce-when"><input class="input ce-date" id="rv-date" type="date" value="${date}">${when}</div>`)}</div>
+      <div class="df"><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="rv-save">Save new time</button></div></div>`, l => l.querySelector("#rv-date").focus());
+  }
+  function saveReschedule() {
+    const r = S.rev && revFind(S.rev.ref), v = id => { const el = layer && layer.querySelector("#" + id); return el ? el.value : ""; }, date = v("rv-date");
+    if (!r || r.k !== "todo" || !date) return;
+    const snap = revSnap();
+    r.x.due = fmtDay(fromIso(date));
+    if (r.o) { // the planned ToDo's time block moves along
+      const o = r.o, ev = o.ev, span = isoDiff(o.date, o.end), d = { date, endDate: span ? addIso(date, span) : undefined };
+      if (!ev.allDay) { d.start = inputToMin(v("rv-start")); d.end = inputToMin(v("rv-end")); if (!span && d.end <= d.start) d.end = Math.min(1440, d.start + CP().duration); }
+      if (ev.rrule) { // this occurrence leaves the series and moves on its own
+        ev.exdates = (ev.exdates || []).concat(o.date);
+        const one = Object.assign(JSON.parse(JSON.stringify(ev)), d, { id: uid("e"), of: ev.id }); delete one.rrule; delete one.exdates; if (!one.endDate) delete one.endDate; D.events.push(one);
+      } else { Object.assign(ev, d); if (!d.endDate) delete ev.endDate; }
+    }
+    S.rev = null; closeLayer(); render(); undoToast(`${r.name} moved to ${fmtShort(date)}`, snap);
+  }
+  function openRev(ref) {
+    const r = revFind(ref); if (!r) return;
+    if (r.k === "todo") return openTodoDialog({}, r.x.id);
+    if (r.k === "event") return openEditor(r.o.key);
+    if (r.k === "phase") return openPlanDialog("timeline", {}, r.x.id);
+  }
   function viewInbox() {
     S.ibx = S.ibx || ibxLoad();
     const hr = new Date().getHours(), greet = hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
@@ -385,21 +475,55 @@
     const over = byDue(x => x.dd !== null && x.dd < 0), today = byDue(x => x.dd === 0), upcoming = byDue(x => x.dd > 0), undated = openT.filter(x => x.dd === null);
     const week = upcoming.filter(x => x.dd <= 7);
 
-    const card = (title, tabs, actions, body) => `<div class="ibx-card-h"><h2 class="ibx-h2">${title}</h2>${tabs}<span class="spacer"></span>${actions}</div>${body}`;
+    // actions stay together on the right, also when the header wraps
+    const card = (title, tabs, actions, body) => `<div class="ibx-card-h"><h2 class="ibx-h2">${title}</h2>${tabs}${actions ? `<span class="ibx-acts">${actions}</span>` : ""}</div>${body}`;
     const tabs = (act, cur, list) => `<div class="ibx-tabs" role="tablist">${list.map(([k, label, n]) => `<button class="tab${cur === k ? " active" : ""}" data-a="${act}:${k}" role="tab" aria-selected="${cur === k}">${label}${n ? `<span class="mono">${n}</span>` : ""}</button>`).join("")}</div>`;
     const empty = (icon, text) => `<div class="ibx-empty">${ic(icon, 16, "var(--text-tertiary)")}<span>${text}</span></div>`;
-    const list = (items, render, a, e) => items.length ? `<div class="ibx-list">${items.slice(0, MAX).map(render).join("")}</div>${items.length > MAX ? `<button class="ibx-more" data-a="${a}">Show all ${items.length}</button>` : ""}` : e;
+    const list = (items, render, a, e, max = MAX) => items.length ? `<div class="ibx-list">${items.slice(0, max).map(render).join("")}</div>${items.length > max ? `<button class="ibx-more" data-a="${a}">Show all ${items.length}</button>` : ""}` : e;
     const link = (a, label) => `<button class="btn sm ghost" data-a="${a}">${label}</button>`;
 
-    const W = {};
-    // greeting: the numbers that matter, each one opens the matching tab
-    const st = [over.length && [over.length + " overdue", "t:today", " late"], today.length && [today.length + " due today", "t:today", ""], unread && [unread + " unread", "n:new", ""]].filter(Boolean);
+    const W = {}, nw = nowItems(), ended = endedItems();
+    // greeting: the numbers that matter, each one opens the matching tab or card
+    const st = [nw.live.length && [nw.live.length + " happening now", "w:now", ""], ended.length && [ended.length + " to review", "w:ended", ""], over.length && [over.length + " overdue", "t:today", " late"], today.length && [today.length + " due today", "t:today", ""], unread && [unread + " unread", "n:new", ""]].filter(Boolean);
     const date = TODAY.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
     W.greeting = () => `<span class="label-mono">${date}</span><h1 class="ibx-title">${greet}, ${esc(D.me.split(" ")[0])}.</h1>
       <p class="ibx-status">${st.length ? st.map(([t, a, c]) => `<button class="ibx-st${c}" data-a="ibx-go:${a}">${t}</button>`).join('<span class="ibx-sep">·</span>') : "Nothing urgent. You're on track."}</p>`;
 
     const sum = (k, n, icon, a, hot) => `<div class="ibx-tile${hot ? " hot" : ""}" data-a="ibx-go:${a}"><div class="ibx-tile-top"><span class="label-mono">${k}</span>${ic(icon, 14, "var(--text-tertiary)")}</div><div class="ibx-num">${n}</div></div>`;
     W.summary = () => `<div class="ibx-sum">${sum("Unread", unread, "mail", "n:new")}${sum("Overdue", over.length, "circle-alert", "t:today", over.length)}${sum("Due today", today.length, "calendar-check", "t:today")}${sum("This week", week.length, "calendar-range", "t:upcoming")}</div>`;
+
+    // happening now: running events with the time left, then phases in progress
+    // these cards are often half width, so the folder goes into the second line instead of a chip
+    const nowMinutes = nowMin(), fo = f => f ? " · " + esc(f.name) : "";
+    const liveRow = ({ o, s }) => {
+      const ev = o.ev, t = ev.todo && todo(ev.todo), left = s[1] - nowMinutes, pct = Math.round((nowMinutes - s[0]) / Math.max(1, s[1] - s[0]) * 100);
+      return `<div class="ibx-row ibx-note" data-a="rev-open:event|${o.key}">${t ? `<span class="ibx-ck" data-a="todo:${t.id}" title="Mark ${esc(t.text)} done"></span>` : `<span class="ibx-ico ibx-live" style="--c:${evColor(ev)}"><i></i></span>`}
+        <span class="ibx-txt"><span class="ibx-t">${evTitle(ev)}</span><span class="ibx-s">${evWhen(o)}${ev.loc ? " · " + esc(ev.loc) : ""}${fo(folder(ev.folder))}</span></span>
+        <span class="ibx-left"><span class="bar"><span style="width:${pct}%"></span></span><span class="ibx-due">${spanText(left)} left</span></span></div>`;
+    };
+    const phaseRow = r => {
+      const total = Math.round((r.b - r.a) / 864e5), gone = Math.round((TODAY - r.a) / 864e5), pct = Math.round(gone / Math.max(1, total) * 100), left = total - gone;
+      return `<div class="ibx-row" data-a="rev-open:${r.ref}"><span class="ibx-ico">${ic("chart-gantt", 14)}</span>
+        <span class="ibx-txt"><span class="ibx-t">${esc(r.name)}</span><span class="ibx-s">Phase${fo(r.f)} · ends ${fmtShort(iso(addD(r.b, -1)))}</span></span>
+        <span class="ibx-left"><span class="bar"><span style="width:${pct}%"></span></span><span class="ibx-due">${left === 1 ? "1 day" : left + " days"} left</span></span></div>`;
+    };
+    const sub = (label, n) => `<div class="ibx-subh label-mono">${label}<span>${n}</span></div>`;
+    const nextHint = nw.next ? ` Next: <b>${evTitle(nw.next.o.ev)}</b> at ${fmtT(nw.next.o.ev.start)}.` : "";
+    W.now = () => card("Happening now", nw.live.length ? `<span class="ibx-pulse" title="Live"></span>` : "", link("go:pin/calendar", "Calendar"),
+      (nw.live.length ? `<div class="ibx-list">${nw.live.map(liveRow).join("")}</div>` : empty("radio", `Nothing is happening right now.${nextHint}`))
+      + (nw.phases.length ? sub("In progress", nw.phases.length) + list(nw.phases, phaseRow, "go:plan/timelines", "") : ""));
+
+    // ended: ToDos whose time is over and that aren't done yet — "Done" ticks one off, "Not done" asks for a new time
+    const endRow = r => {
+      const what = r.o ? `ToDo · planned ${fmtShort(r.o.date)}, ${evWhen(r.o)}` : "ToDo · due " + r.x.due;
+      const ago = r.o ? spanText(Math.max(1, nowMinutes - r.end)) + " ago" : dueLabel(dayDiff(r.x.due));
+      return `<div class="ibx-row ibx-rev" data-a="rev-open:${r.ref}"><span class="ibx-ico">${ic("circle", 14)}</span>
+        <span class="ibx-txt"><span class="ibx-t">${esc(r.x.text)}</span><span class="ibx-s">${what}${fo(folder(r.x.folder))}</span></span>
+        <span class="ibx-due late">${ago}</span>
+        <span class="ibx-rev-acts"><button class="btn sm" data-a="rev-done:${r.ref}" title="It's done">${ic("check", 13)}Done</button><button class="btn sm ghost" data-a="rev-later:${r.ref}" title="Not done: pick a new time">${ic("calendar-clock", 13)}Not done</button></span></div>`;
+    };
+    W.ended = () => card("Ended", ended.length ? `<span class="label-mono ibx-cnt">${ended.length} to review</span>` : "", "",
+      list(ended, endRow, "ibx-all", empty("circle-check", "Nothing to review. Every ToDo whose time is over is done."), S.ibxAll ? Infinity : MAX));
 
     // ToDos: the circle ticks one off, the rest of the row opens the ToDos page
     const tt = ["today", "upcoming", "undated"].includes(S.ibxT) ? S.ibxT : "today";
@@ -432,21 +556,15 @@
       unread ? `<button class="ib sm" data-a="readall" title="Mark all read">${ic("check-check", 14)}</button>` : "",
       list(nItems, noteRow, "ibx-n:all", empty("sparkles", nt === "new" ? "No new notifications." : "You're all caught up.")) + (cleared ? `<button class="ibx-more" data-a="ib-restore">Restore ${cleared} cleared</button>` : ""));
 
-    // projects: one row each with progress, open ToDos, next milestone and target
-    // dates carry no year, so an end far in the past (e.g. January) means next year
-    const msOf = p => (p.project.milestones || []).map(m => ({ m, p, dd: (d => d < -180 ? d + 365 : d)(dayDiff(m.end)) })).filter(x => x.dd >= 0);
+    // projects: one row each with progress, open and done ToDos and target
     const projRows = projects().map(p => {
-      const pct = projProgress(p), ms = msOf(p).sort((a, b) => a.dd - b.dd)[0], n = deepItems(p.id, ["todo"]).filter(i => !i.x.done).length;
+      const pct = projProgress(p), ts = deepItems(p.id, ["todo"]).map(i => i.x), n = ts.filter(t => !t.done).length;
       return `<div class="ibx-prow" data-a="openfolder:${p.id}"><span class="ibx-pname">${folderIcon(p, 15)}<span>${esc(p.name)}</span></span>
         <span class="ibx-pbar"><span class="bar"><span style="width:${pct}%"></span></span>${mono(pct + "%")}</span>
-        <span class="ibx-pc">${n} open</span><span class="ibx-pc">${ms ? `${esc(ms.m.name)} · ${dueLabel(ms.dd).toLowerCase()}` : "No milestone"}</span>${mono(esc(p.project.target || "–"))}</div>`;
+        <span class="ibx-pc">${n} open</span><span class="ibx-pc">${ts.length - n} done</span>${mono(esc(p.project.target || "–"))}</div>`;
     }).join("");
     W.projects = () => card("Projects", "", link("go:plan/timelines", "Timeline"),
       projRows ? `<div class="ibx-list">${projRows}</div>` : empty("folder-kanban", "No project folders yet. Turn a folder into a project in its settings."));
-
-    const allMs = projects().flatMap(msOf).sort((a, b) => a.dd - b.dd);
-    W.milestones = () => card("Milestones", "", link("go:plan/timelines", "Timeline"),
-      list(allMs, ({ m, p, dd }) => `<div class="ibx-row" data-a="openfolder:${p.id}"><span class="ibx-ico">${ic("flag", 14)}</span><span class="ibx-txt"><span class="ibx-t">${esc(m.name)}</span><span class="ibx-s">${esc(p.name)}</span></span><span class="ibx-due">${dueLabel(dd)}</span></div>`, "go:plan/timelines", empty("flag", "No upcoming milestones.")));
 
     // next 14 days: one column per day, a dot per ToDo due (up to 4)
     const days = Array.from({ length: 14 }, (_, d) => ({ d, n: openT.filter(x => x.dd === d).length, wd: "MTWTFSS"[(TODAY_IDX + d) % 7] }));
@@ -489,7 +607,7 @@
       <div class="dh"><span style="font:var(--type-heading)">Customize Inbox</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
       <div class="db"><p class="ibc-hint">Pick what the Inbox shows, in which order and how wide. Half-width widgets sit side by side.</p>
         <div class="ibc-list">${rows}</div>
-        <div class="ibc-row ibc-opt"><div class="l"><b>Rows per list</b><span>How many ToDos, notifications and milestones a card shows before “Show all”.</span></div>${seg(S.ibxRows, [[4, "4"], [6, "6"], [10, "10"]], "ibc-rows:")}</div></div>
+        <div class="ibc-row ibc-opt"><div class="l"><b>Rows per list</b><span>How many ToDos and notifications a card shows before “Show all”.</span></div>${seg(S.ibxRows, [[4, "4"], [6, "6"], [10, "10"]], "ibc-rows:")}</div></div>
       <div class="df"><button class="btn ghost" data-a="ibc-reset">${ic("rotate-ccw", 13)}Reset to default</button><span style="flex:1"></span><button class="btn primary" data-a="close">Done</button></div></div>`;
   }
   // save, redraw the page behind, then the dialog in place (keeping its scroll)
@@ -588,23 +706,24 @@
       const rows = D.decks.map(k => `<div class="coll-row c5" data-a="study:${k.id}" data-drag="deck:${k.id}" draggable="true">
           <span class="coll-name">${ic("gallery-vertical-end", 16, "var(--text-secondary)")}<span>${esc(k.name)}</span></span>
           <span class="mono">${k.cards.length}</span><span class="mono">${k.cards.filter(x => !x.known).length}</span>
-          <span style="color:var(--text-secondary)">${k.last === "now" ? "just now" : k.last + " ago"}</span>
+          <span><button class="chip${!k.sr.on ? " is-empty" : k.sr.next < TODAY_ISO ? " sr-late" : ""}" data-a="deck-sr:${k.id}" title="Last studied ${k.last === "now" ? "just now" : esc(k.last) + " ago"}">${ic("repeat", 12)}${srLabel(k)}</button></span>
           <button class="ib sm" data-a="study:${k.id}" title="Study">${ic("play", 13)}</button></div>`).join("");
       return header("Flashcards", { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) +
         `<div class="scroll"><div class="coll">
           <div class="coll-head"><span class="coll-icon">${ic("gallery-vertical-end", 24)}</span><h1>Flashcards</h1><span class="spacer"></span>
             <button class="btn" data-a="go:wiki/practice">${ic("dumbbell", 14)}Practice</button></div>
           <p class="coll-desc">Decks built from your Learn pages. Flip a card, then mark whether you knew it.</p>
-          ${D.decks.length ? `<div class="coll-table"><div class="coll-row c5 head"><span>Deck</span><span>Cards</span><span>To learn</span><span>Last studied</span><span></span></div>${rows}</div>`
+          ${D.decks.length ? `<div class="coll-table"><div class="coll-row c5 head"><span>Deck</span><span>Cards</span><span>To learn</span><span>Next review</span><span></span></div>${rows}</div>`
             : emptyState("gallery-vertical-end", "No decks yet", "Decks hold question and answer cards you study and practise.")}
         </div></div>`;
     }
-    if (S.study.deck !== deck.id) S.study = { deck: deck.id, i: 0, flipped: false, good: 0 }; // opened from a folder or the sidebar
+    if (S.study.deck !== deck.id) S.study = { deck: deck.id, i: 0, flipped: false, good: 0, started: Date.now() }; // opened from a folder or the sidebar
     const st = S.study, card = deck.cards[st.i], done = st.i >= deck.cards.length;
     const crumb = `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:wiki/flashcards">Flashcards</span> <span class="crumb-sep">›</span> ${esc(deck.name)}`;
     const bar = `<div class="study-bar"><span style="width:${Math.min(st.i, deck.cards.length) / deck.cards.length * 100}%"></span></div>`;
     if (done) return header(crumb, { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) + bar +
       `<div class="empty">${ic("trophy", 44)}<h3>Deck finished</h3><p>You knew ${st.good} of ${deck.cards.length} cards. Cards you missed stay in “To learn”.</p>
+        <p class="sr-next">${ic("repeat", 14)}Next review ${fmtShort(deck.sr.next)} · ${deck.folder ? `on the timeline of <button class="ibx-st" data-a="tl-show:${deck.folder}">${esc(folderName(deck.folder))}</button>` : `<button class="ibx-st" data-a="deck-folder:${deck.id}">add the deck to a folder</button> to see it on a timeline`}</p>
         <div class="acts"><button class="btn" data-a="study:${deck.id}">${ic("rotate-ccw", 14)}Study again</button><button class="btn primary" data-a="go:wiki/practice/test">Take a test</button></div></div>`;
     return header(crumb, { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)"), mid: `<span class="mono" style="color:var(--text-tertiary);margin-left:6px">${st.i + 1} / ${deck.cards.length}</span>` }) + bar +
       `<div class="scroll"><div class="study">
@@ -613,6 +732,15 @@
           <span class="fc-face fc-back"><span class="label-mono">Answer</span><span class="fc-text">${esc(card.a)}</span></span></span></button>
         <div class="study-acts${st.flipped ? "" : " hidden"}"><button class="btn" data-a="rate:again">${ic("repeat", 14)}Again ${kbd(["1"])}</button><button class="btn primary" data-a="rate:good">${ic("check", 14)}Knew it ${kbd(["2"])}</button></div>
       </div></div>`;
+  }
+  // review schedule of a deck: "Due today", "In 2d · 15 Oct", "Overdue · 10 Oct" or "Off"
+  const srLabel = k => { if (!k.sr.on) return "Off"; const n = isoDiff(TODAY_ISO, k.sr.next); return n < 0 ? "Overdue · " + fmtShort(k.sr.next) : n === 0 ? "Due today" : n === 1 ? "Tomorrow" : `In ${n}d · ${fmtShort(k.sr.next)}`; };
+  function deckSrMenu(el, k) {
+    const set = (on, n) => { k.sr.on = on; if (n != null) k.sr.next = addIso(TODAY_ISO, n); render(); toast(on ? `${k.name}: next review ${fmtShort(k.sr.next)}` : `${k.name}: review schedule off`); };
+    openMenu(el, [{ head: "Review schedule" },
+      { icon: "repeat", label: "Spaced repetition", check: k.sr.on, run: () => set(!k.sr.on) }, "-",
+      ...[["Today", 0], ["Tomorrow", 1], ["In 3 days", 3], ["Next week", 7]].map(([l, n]) => ({ icon: "calendar", label: "Next review: " + l, check: k.sr.on && k.sr.next === addIso(TODAY_ISO, n), run: () => set(true, n) })), "-",
+      { icon: "chart-gantt", label: k.folder ? "Show on the timeline of " + folderName(k.folder) : "Add to a folder to show it on a timeline…", run: () => k.folder ? A["tl-show"](k.folder) : A["deck-folder"](k.id) }]);
   }
   // practice: multiple choice built from every deck; wrong options are answers from other cards
   function practiceQuestions() {
@@ -785,36 +913,206 @@
       <div class="composer"><div class="box"><textarea id="prompt" rows="1" placeholder="Ask anything…"></textarea><button class="ib round" data-a="send" title="Send  ⏎" style="background:var(--accent);color:var(--on-accent)">${ic("arrow-up")}</button></div></div></div>`;
   }
   const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
-  const parseRange = d => { const [day, mon] = d.split(" "), m = MONTHS.indexOf(mon); return new Date(m < 6 ? 2027 : 2026, m, +day); };
   const WEEKDAYS = "Mon Tue Wed Thu Fri Sat Sun".split(" ");
   const TODAY_IDX = (TODAY.getDay() + 6) % 7; // weekday column of "today" in the time sheet
   const fmtH = h => (Math.round(h * 10) / 10).toString().replace(/\.0$/, "");
   const fmtClock = ms => { const s = Math.floor(ms / 1000); return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, "0")).join(":"); };
+  /* ---------- folder timelines ----------
+     every folder is a timeline of its own dated elements, drawn as one lane:
+     a row of markers (ToDos, one-day events, past review sessions), packed rows of bars and labels
+     (phases, multi-day events, goals, next reviews) and small bars of the time logged */
+  const TL_SIDE = 264, TL_PX = { month: 30, quarter: 10, year: 3.2 }; // left column width, pixels per day
+  const TL_SCALES = [["month", "Month"], ["quarter", "Quarter"], ["year", "Year"]];
+  const TL_LAYERS = [["todo", "ToDos"], ["event", "Events"], ["phase", "Phases"], ["goal", "Goals"], ["review", "Reviews"], ["time", "Time"]];
+  // where each layer comes from (tooltip of its chip)
+  const TL_SOURCE = { todo: "ToDos with a due date, from ToDos and the calendar", event: "One-off calendar events in a folder (repeating ones and ToDo time blocks are left out)", phase: "Phases: date ranges in a folder, created with C or a folder's Add", goal: "Horizon goals with a target date", review: "Flashcard decks in a folder: past study sessions and the next review", time: "Time logged on the time sheet and while studying flashcards" };
+  const TL_MIN = 1.5, TL_MAX = 60; // zoom limits in pixels per day
+  S.tlPx = Math.min(TL_MAX, Math.max(TL_MIN, +store.get("tlPx", TL_PX[store.get("tlScale", "quarter")] || TL_PX.quarter) || TL_PX.quarter));
+  // what the ruler shows at a scale: days from 18px a day, weeks from 6px, otherwise only months
+  const tlMode = px => px >= 18 ? "month" : px >= 6 ? "quarter" : "year";
+  S.tlEmpty = store.get("tlEmpty", false); // show folders with nothing dated, too
+  S.tlLayers = Object.assign(Object.fromEntries(TL_LAYERS.map(([k]) => [k, true])), store.get("tlLayers", {}));
+  let tlClusters = []; // markers that share a spot, by index, for the click menu
+  const GOAL_C = { on: "var(--success)", risk: "var(--warning)", idea: "var(--text-tertiary)" };
+  // recurring events are left out: a weekly meeting would fill the whole lane; so are a ToDo's time blocks (the ToDo shows)
+  function tlLane(fid) {
+    const own = x => (x.folder || null) === fid, f = folder(fid), L = S.tlLayers, pts = [], spans = [], tags = [];
+    const evs = D.events.filter(e => own(e) && !e.rrule && !e.todo), multi = e => e.endDate && e.endDate !== e.date;
+    if (L.todo) D.todos.filter(t => own(t) && t.due).forEach(t => pts.push({ k: "todo", x: t, d: dueIso(t) }));
+    if (L.event) { evs.filter(e => !multi(e)).forEach(e => pts.push({ k: "event", x: e, d: e.date })); evs.filter(multi).forEach(e => spans.push({ k: "event", x: e, a: e.date, b: e.endDate })); }
+    if (L.phase) D.timelines.filter(own).forEach(x => spans.push({ k: "phase", x, a: x.start, b: x.end }));
+    if (L.goal) D.horizons.filter(g => own(g) && g.target).forEach(g => tags.push({ k: "goal", x: g, d: g.target }));
+    if (L.review) D.decks.filter(own).forEach(k => { k.sessions.forEach(s => pts.push({ k: "session", x: k, s, d: s.date })); if (k.sr.on) tags.push({ k: "review", x: k, d: k.sr.next }); });
+    const heat = L.time ? heatOf(fid) : {};
+    return { fid, f, pts, spans, tags, heat, n: pts.length + spans.length + tags.length + Object.keys(heat).length };
+  }
+  const tlCount = ids => ids.reduce((n, fid) => n + tlLane(fid).n, 0);
+  const tlLabel = it => it.k === "review" ? "Review · " + it.x.name : it.k === "goal" ? it.x.title : it.k === "event" ? it.x.title || "(No title)" : it.x.name;
+  // tooltips: plain lines, shown by the hover handler below
+  function tlTip(it) {
+    const f = d => fmtShort(d) + (d.slice(0, 4) !== TODAY_ISO.slice(0, 4) ? " " + d.slice(0, 4) : "");
+    if (it.k === "todo") return `ToDo · ${it.x.text}\nDue ${it.x.due}${it.x.done ? " · done" : it.d < TODAY_ISO ? " · overdue" : ""}`;
+    if (it.k === "event") return `Event · ${it.x.title || "(No title)"}\n${it.a ? f(it.a) + " – " + f(it.b) : f(it.d) + (it.x.allDay ? " · all day" : " · " + fmtT(it.x.start) + " – " + fmtT(it.x.end))}`;
+    if (it.k === "session") return `Studied · ${it.x.name}\n${f(it.d)} · ${it.s.good} of ${it.s.total} known`;
+    if (it.k === "review") return `Next review · ${it.x.name}\n${f(it.d)} · ${srLabel(it.x)} · every ${it.x.sr.every || 1}d`;
+    if (it.k === "goal") return `Goal · ${it.x.title}\nTarget ${f(it.d)} · ${{ on: "On track", risk: "At risk", idea: "Idea" }[it.x.conf] || ""}`;
+    return `Phase · ${it.x.name}\n${f(it.a)} – ${f(it.b)} · ${isoDiff(it.a, it.b) + 1} days${it.x.done ? " · done" : ""}`;
+  }
+  const tlAct = it => it.k === "todo" ? `tl-todo:${it.x.id}` : it.k === "event" ? `open:event|${it.x.id}` : it.k === "phase" ? `open:timeline|${it.x.id}` : it.k === "goal" ? `open:goal|${it.x.id}` : `deck-sr:${it.x.id}`;
+  // fids in tree order (null = no folder); keep(f) keeps a lane without anything dated; opts.base indents below that folder
+  function tlChart(fids, keep, opts = {}) {
+    const lanes = fids.map(tlLane).filter(l => l.n || keep(l.f));
+    if (!lanes.length) return "";
+    const px = S.tlPx, mode = tlMode(px);
+    // the range: whole months from a little before today (or the first date) to well after it (or the last date)
+    const ds = lanes.flatMap(l => [...l.pts.map(p => p.d), ...l.spans.flatMap(s => [s.a, s.b]), ...l.tags.map(t => t.d), ...Object.keys(l.heat)]).sort();
+    const lo = [addIso(TODAY_ISO, -45), ds[0] || TODAY_ISO].sort()[0], hi = [addIso(TODAY_ISO, 150), ds[ds.length - 1] || TODAY_ISO].sort()[1];
+    const a = fromIso(lo < addIso(TODAY_ISO, -400) ? addIso(TODAY_ISO, -400) : lo), b = fromIso(hi > addIso(TODAY_ISO, 600) ? addIso(TODAY_ISO, 600) : hi);
+    const t0 = new Date(a.getFullYear(), a.getMonth(), 1), t1 = new Date(b.getFullYear(), b.getMonth() + 1, 1), s0 = iso(t0), N = isoDiff(s0, iso(t1)), W = Math.round(N * px);
+    const X = d => isoDiff(s0, d) * px, inRange = d => d >= s0 && d < iso(t1), nowX = X(TODAY_ISO) + px / 2;
+
+    // ruler: months on top, days (Month) or weeks (Quarter) below; behind the lanes only a faint line per month and today
+    let months = "", ticks = "", grid = "";
+    for (let m = new Date(t0); m < t1; m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) {
+      const x = X(iso(m)), days = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate(), yr = m.getMonth() === 0 || +m === +t0 ? `<em>${m.getFullYear()}</em>` : "";
+      months += `<span class="tlv-mo" style="left:${x}px;width:${days * px}px">${px * days > 140 ? MONTHS_LONG[m.getMonth()] : MONTHS[m.getMonth()]}${yr}</span>`;
+      grid += `<i class="tlv-gm" style="left:${x}px"></i>`;
+    }
+    for (let i = 0; i < N; i++) {
+      const d = addD(t0, i), s = iso(d), x = i * px, wd = d.getDay();
+      if (mode === "month") { ticks += `<span class="tlv-day${s === TODAY_ISO ? " now" : ""}${wd % 6 === 0 ? " we" : ""}" style="left:${x}px;width:${px}px"><b>${"SMTWTFS"[wd]}</b>${d.getDate()}</span>`; }
+      else if (mode === "quarter" && wd === 1) ticks += `<span class="tlv-wk" style="left:${x}px">${d.getDate()}</span>`;
+    }
+    const ruler = `<div class="tlv-head${mode === "year" ? " flat" : ""}"><div class="tlv-corner"><span class="label-mono">Folders</span><span class="mono">${lanes.length}</span></div>
+      <div class="tlv-ruler${mode === "year" ? " flat" : ""}" style="width:${W}px"><div class="tlv-mos">${months}</div>${mode === "year" ? "" : `<div class="tlv-ticks">${ticks}</div>`}<span class="tlv-nowpill" style="left:${nowX}px">Today</span></div></div>`;
+
+    tlClusters = [];
+    // logged time per day (Month) or per week from Monday (Quarter, Year)
+    const weekly = mode !== "month", cellKey = d => weekly ? addIso(d, -((fromIso(d).getDay() + 6) % 7)) : d, nowCell = cellKey(TODAY_ISO);
+    const cellsOf = l => { const out = {}; Object.entries(l.heat).filter(([d]) => inRange(d)).forEach(([d, m]) => { const k = cellKey(d); out[k] = (out[k] || 0) + m; }); return out; };
+    const maxCell = Math.max(1, ...lanes.flatMap(l => Object.values(cellsOf(l))));
+    const lane = l => {
+      const g = l.f, depth = g ? fpath(g.id).length - (opts.base ? fpath(opts.base).length : 1) : 0;
+      // markers: the ones closer than 14px merge into one numbered dot
+      const pts = l.pts.filter(p => inRange(p.d)).map(p => Object.assign(p, { cx: X(p.d) + px / 2 })).sort((p, q) => p.cx - q.cx), groups = [];
+      pts.forEach(p => { const last = groups[groups.length - 1]; if (last && p.cx - last[0].cx < 14) last.push(p); else groups.push([p]); });
+      // bars and labels: packed into as few rows as fit without overlapping (label width estimated from its length)
+      const est = s => s.length * 6.3 + 30, rows = [];
+      const items = [...l.spans.map(s => { const x0 = X(s.a), x1 = X(s.b) + px; return Object.assign(s, { x0, x1, ext: x1 }); }),
+        ...l.tags.map(t => { const x0 = X(t.d) + px / 2 - 11; return Object.assign(t, { x0, ext: x0 + est(tlLabel(t)) + 34 }); })]
+        .filter(it => (it.a ? it.b >= s0 && it.a < iso(t1) : inRange(it.d))).sort((p, q) => p.x0 - q.x0);
+      items.forEach(it => { let r = rows.findIndex(end => end + 8 <= it.x0); if (r < 0) { r = rows.length; rows.push(0); } rows[r] = it.ext; it.row = r; });
+      const heat = Object.entries(l.heat).filter(([d]) => inRange(d)), PT = groups.length ? 30 : 0, bottom = 12 + PT + rows.length * 30;
+      const H = Math.max(68, bottom + (heat.length ? 34 : 0) + 10);
+      const mk = grp => {
+        const p = grp[0], top = 12 + 15;
+        if (grp.length > 1) { tlClusters.push(grp); return `<button class="tlv-cl" style="left:${p.cx}px;top:${top}px" data-a="tl-cl:${tlClusters.length - 1}" data-tip="${esc(grp.length + " items · " + fmtShort(grp[0].d) + (grp[grp.length - 1].d !== grp[0].d ? " – " + fmtShort(grp[grp.length - 1].d) : "") + "\n" + grp.map(q => "· " + tlTip(q).split("\n")[0]).join("\n"))}">${grp.length}</button>`; }
+        const cls = p.k === "todo" ? "p-todo" + (p.x.done ? " is-done" : p.d < TODAY_ISO ? " is-late" : "") : p.k === "event" ? "p-ev" : "p-ses";
+        return `<button class="tlv-pt ${cls}" style="left:${p.cx}px;top:${top}px${p.k === "event" ? ";--c:" + evColor(p.x) : ""}" data-a="${tlAct(p)}"${p.k === "todo" || p.k === "event" ? ` data-drag="${p.k}:${p.x.id}" draggable="true"` : ""} data-tip="${esc(tlTip(p))}"></button>`;
+      };
+      const item = it => {
+        const top = 12 + PT + it.row * 30 + 4, tip = esc(tlTip(it)), lbl = esc(tlLabel(it));
+        if (it.k === "goal" || it.k === "review") {
+          const late = it.k === "review" && it.d < TODAY_ISO, c = it.k === "goal" ? GOAL_C[it.x.conf] || GOAL_C.idea : "var(--violet-500)";
+          return `<button class="tlv-tag t-${it.k}${late ? " is-late" : ""}" style="left:${it.x0}px;top:${top}px;--c:${c}" data-a="${tlAct(it)}" data-tip="${tip}">${ic(it.k === "goal" ? "flag" : "repeat", 12)}<span>${lbl}</span><em>${fmtShort(it.d)}</em></button>`;
+        }
+        const done = it.x.done, w = Math.max(it.x1 - it.x0, 4), icon = it.k === "event" ? "calendar" : done ? "circle-check" : "chart-gantt";
+        return `<button class="tlv-bar b-${it.k}${done ? " is-done" : ""}${w < 60 ? " is-tight" : ""}" style="left:${it.x0}px;top:${top}px;width:${w}px${it.k === "event" ? ";--c:" + evColor(it.x) : ""}" data-a="${tlAct(it)}"${it.k === "phase" || it.k === "event" ? ` data-drag="${it.k === "phase" ? "timeline" : "event"}:${it.x.id}" draggable="true"` : ""} data-tip="${tip}"><span class="tlv-bl">${ic(icon, 12)}<span>${lbl}</span></span></button>`;
+      };
+      // time: a small bar per day (Month) or week (Quarter, Year), on one scale for all lanes; only the busiest and the current one carry a number
+      const total = heat.reduce((s, [, m]) => s + m, 0), cells = Object.entries(cellsOf(l)), peak = Math.max(0, ...cells.map(([, m]) => m)), cw = px * (weekly ? 7 : 1), bw = Math.min(24, Math.max(2, cw - 2));
+      const heatRow = cells.length ? `<div class="tlv-time" style="top:${bottom + 2}px">${cells.map(([d, m]) => `<i class="${d === nowCell ? "now" : ""}" style="left:${X(d)}px;width:${cw}px" data-tip="${esc((weekly ? "Week of " : "") + fmtShort(d) + "\n" + fmtMin(m) + " logged")}"><b style="width:${bw}px;height:${Math.max(2, Math.round(m / maxCell * 20))}px"></b>${(m === peak || d === nowCell) && cw >= 18 ? `<em>${fmtMin(m)}</em>` : ""}</i>`).join("")}</div>` : "";
+      // left column: name, what is open, the time logged, and the project's progress
+      const open = l.pts.filter(p => p.k === "todo" && !p.x.done), late = open.filter(p => p.d < TODAY_ISO).length, due = l.tags.filter(t => t.k === "review" && t.d <= TODAY_ISO).length;
+      const meta = [open.length && `${open.length} open`, late && `<span class="late">${late} overdue</span>`, due && `${due} review${due > 1 ? "s" : ""} due`, total && fmtMin(total)].filter(Boolean).join(" · ") || (l.n ? [[l.spans.filter(x => x.k === "phase").length, "phase"], [l.tags.filter(x => x.k === "goal").length, "goal"], [l.tags.filter(x => x.k === "review").length, "deck"]].filter(([n]) => n).map(([n, w]) => n + " " + w + (n > 1 ? "s" : "")).join(" · ") || "Nothing open" : "Nothing dated yet");
+      const side = `<div class="tlv-side" style="padding-left:${16 + Math.min(Math.max(depth, 0), 4) * 14}px"${g ? ` data-drop="${g.id}"` : ""}>
+          <div class="tlv-fn"${g ? ` data-a="openfolder:${g.id}" title="${esc(fpath(g.id).map(p => p.name).join(" / "))}"` : ""}>${g ? folderIcon(g, 15) : ic("folder-x", 15, "var(--text-tertiary)")}<span>${g ? esc(g.name) : "No folder"}</span></div>
+          <div class="tlv-meta">${meta}</div>
+          ${g && g.project ? `<div class="tlv-prog"><span class="bar"><span style="width:${projProgress(g)}%"></span></span><span class="mono">${projProgress(g)}%${g.project.target ? " · " + esc(g.project.target) : ""}</span></div>` : ""}
+          <button class="ib sm tlv-add" data-a="tl-add:${l.fid || ""}" title="Add to this timeline">${ic("plus", 14)}</button></div>`;
+      const ghost = l.n ? "" : `<button class="tlv-ghost" style="left:${Math.min(nowX + 14, W - 300)}px" data-a="tl-add:${l.fid || ""}">${ic("plus", 13)}Add a ToDo, event, phase, goal or deck</button>`;
+      return `<div class="tlv-lane" style="height:${H}px">${side}<div class="tlv-cv" style="width:${W}px">${groups.map(mk).join("")}${items.map(item).join("")}${heatRow}${ghost}</div></div>`;
+    };
+    return `<div class="tlv" data-now="${nowX}">${ruler}
+      <div class="tlv-body"><div class="tlv-grid" style="width:${W}px">${grid}<i class="tlv-now" style="left:${nowX}px"></i></div>${lanes.map(lane).join("")}</div></div>`;
+  }
+  // toolbar: layers (also the legend), empty folders (to add to them), scale and today
+  function tlToolbar(all) {
+    const g = { todo: `<i class="tlv-pt p-todo"></i>`, event: `<i class="tlv-pt p-ev" style="--c:var(--blue-500)"></i>`, phase: `<i class="tlv-key k-phase"></i>`, goal: ic("flag", 12, "var(--success)"), review: ic("repeat", 12, "var(--violet-500)"), time: `<i class="tlv-key k-time"></i>` };
+    return `<div class="tlv-tools"><div class="tlv-layers" role="group" aria-label="Show on the timeline">${TL_LAYERS.map(([k, l]) => `<button class="tlv-ly${S.tlLayers[k] ? " on" : ""}" data-a="tl-layer:${k}" aria-pressed="${S.tlLayers[k]}" title="${esc(TL_SOURCE[k])}">${g[k]}${l}</button>`).join("")}</div>
+      <span class="spacer"></span>${all ? `<button class="tlv-ly${S.tlEmpty ? " on" : ""}" data-a="tl-empty" aria-pressed="${S.tlEmpty}" title="Also show folders with nothing dated yet">${ic("folder", 12)}Empty folders</button>` : ""}
+      <div class="seg tl-zoom" role="group" aria-label="Scale" title="Ctrl + mouse wheel zooms, Shift + mouse wheel scrolls sideways">${TL_SCALES.map(([k, l]) => `<button class="${Math.abs(S.tlPx - TL_PX[k]) < .05 ? "on" : ""}" data-a="tl-scale:${k}">${l}</button>`).join("")}</div>
+      <button class="btn sm" data-a="tl-today">${ic("locate-fixed", 13)}Today</button></div>`;
+  }
+  // after every render: keep each timeline's sideways scroll, or bring today into view the first time
+  const tlKeep = {};
+  function tlAfterRender() {
+    document.querySelectorAll("[data-keepx]").forEach(el => {
+      const k = el.dataset.keepx, tl = el.querySelector(".tlv"); if (!tl) return;
+      if (tlKeep[k] != null) el.scrollLeft = tlKeep[k];
+      else el.scrollLeft = Math.max(0, +tl.dataset.now - (el.clientWidth - TL_SIDE) * .3);
+      el.addEventListener("scroll", () => { tlKeep[k] = el.scrollLeft; }, { passive: true });
+    });
+  }
+  // the wheel alone scrolls up and down as usual; Shift + wheel scrolls sideways; Ctrl + wheel (and trackpad pinch) zooms
+  // around the day under the pointer, one render per frame
+  let tlZoom = null;
+  document.addEventListener("wheel", e => {
+    if (!e.ctrlKey && !e.shiftKey) return;
+    const el = e.target.closest && e.target.closest("[data-keepx]"), tl = el && el.querySelector(".tlv"); if (!tl) return;
+    e.preventDefault(); // instead of the browser's page zoom (Ctrl) or its sideways scroll (Shift)
+    const delta = (e.deltaY || e.deltaX) * (e.deltaMode === 1 ? 16 : 1); // browsers may report Shift + wheel as deltaX
+    if (!e.ctrlKey) { el.scrollLeft += delta; return; }
+    const side = (tl.querySelector(".tlv-corner") || {}).offsetWidth || TL_SIDE, x = e.clientX - el.getBoundingClientRect().left;
+    if (!tlZoom) tlZoom = { key: el.dataset.keepx, x, day: (el.scrollLeft + x - side) / S.tlPx, side, f: 1 };
+    tlZoom.f *= Math.exp(-delta * .0018);
+    if (tlZoom.raf) return;
+    tlZoom.raf = requestAnimationFrame(() => {
+      const z = tlZoom; tlZoom = null;
+      const px = Math.min(TL_MAX, Math.max(TL_MIN, S.tlPx * z.f)); if (Math.abs(px - S.tlPx) < .01) return;
+      S.tlPx = px; store.set("tlPx", px);
+      tlKeep[z.key] = Math.max(0, z.side + z.day * px - z.x); // the same day stays under the pointer
+      render();
+    });
+  }, { passive: false });
+  // "+" on a lane: a new ToDo, event, phase or goal in this folder, or something already there put on its timeline
+  function tlAddMenu(el, fid) {
+    const f = folder(fid), name = f ? f.name : "No folder", own = x => (x.folder || null) === fid;
+    const decks = D.decks.filter(k => !(own(k) && k.sr.on)), goals = D.horizons.filter(g => !g.target && (own(g) || !g.folder)), todos = D.todos.filter(t => own(t) && !t.done && !t.due).slice(0, 4);
+    openMenu(el, [{ head: "New in " + name }, ...tlNewItems(fid),
+      ...(decks.length || goals.length || todos.length ? ["-", { head: "Put on this timeline" }] : []),
+      ...decks.map(k => ({ icon: "repeat", label: `Review deck: ${k.name}${own(k) ? "" : "  ·  moves here"}`, run: () => { k.folder = fid; k.sr.on = true; if (k.sr.next < TODAY_ISO) k.sr.next = TODAY_ISO; if (fid) revealFolder(fid); render(); toast(`${k.name}: next review ${fmtShort(k.sr.next)}`); } })),
+      ...goals.map(g => ({ icon: "flag", label: `Target date for: ${g.title}`, run: () => openPlanDialog("goal", { folder: fid, target: addIso(TODAY_ISO, 30) }, g.id) })),
+      ...todos.map(t => ({ icon: "calendar", label: `Due date for: ${t.text}`, run: () => openTodoDialog({}, t.id) }))]);
+  }
+  const tlNewItems = fid => [
+    { icon: "circle", label: "ToDo with a due date…", run: () => openTodoDialog({ folder: fid, due: plusDays(0) }) },
+    { icon: "calendar", label: "Event…", run: () => createItem("event", fid) },
+    { icon: "chart-gantt", label: "Phase…", run: () => openPlanDialog("timeline", { folder: fid }) },
+    { icon: "flag", label: "Goal with a target date…", run: () => openPlanDialog("goal", { folder: fid, target: addIso(TODAY_ISO, 30) }) }];
+  // hover tooltips for timeline items (text lines in data-tip)
+  let tipEl = null;
+  document.addEventListener("mouseover", e => {
+    const el = e.target.closest && e.target.closest(".tlv [data-tip]");
+    if (!el) { if (tipEl) { tipEl.remove(); tipEl = null; } return; }
+    if (!tipEl) { tipEl = document.createElement("div"); tipEl.className = "tlv-tip"; document.body.appendChild(tipEl); }
+    const [head, ...rest] = el.dataset.tip.split("\n");
+    tipEl.innerHTML = `<b>${esc(head)}</b>${rest.map(r => `<span>${esc(r)}</span>`).join("")}`;
+    const r = el.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight;
+    tipEl.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + "px";
+    tipEl.style.top = (r.top - h - 8 < 8 ? r.bottom + 8 : r.top - h - 8) + "px";
+  });
   function viewPlan(parts) {
     const page = { roadmap: "timelines" }[parts[1]] || parts[1] || "timelines";
     if (page === "timelines") {
-      // grouped by folder (tree order): project milestones, then any number of the folder's own timelines;
-      // a folder needs neither "Project" nor a target date to hold timelines, project folders always get a group
-      const bars = f => (f && f.project && f.project.milestones || []).map(m => ({ ms: m, f, a: parseRange(m.start), b: parseRange(m.end) }))
-        .concat(D.timelines.filter(x => (x.folder || null) === (f ? f.id : null)).map(x => ({ x, a: fromIso(x.start), b: addD(fromIso(x.end), 1) })));
-      const order = [], walk = pid => kids(pid).forEach(f => { order.push(f); walk(f.id); }); walk(null);
-      const groups = order.concat(null).map(f => ({ f, rows: bars(f) })).filter(g => g.rows.length || (g.f && g.f.project));
-      // whole months around today and every bar, between 6 and 24 of them
-      const all = groups.flatMap(g => g.rows), lo = new Date(Math.min(TODAY, ...all.map(r => r.a))), hi = new Date(Math.max(TODAY, ...all.map(r => r.b - 1)));
-      const t0 = new Date(lo.getFullYear(), lo.getMonth(), 1), n = Math.min(24, Math.max(6, (hi.getFullYear() - t0.getFullYear()) * 12 + hi.getMonth() - t0.getMonth() + 1));
-      const t1 = new Date(t0.getFullYear(), t0.getMonth() + n, 1), pct = d => Math.max(0, Math.min(100, (d - t0) / (t1 - t0) * 100));
-      const months = Array.from({ length: n }, (_, i) => `<span>${MONTHS[(t0.getMonth() + i) % 12]}</span>`).join("");
-      const today = `<span class="tl-today" style="left:${pct(TODAY)}%"></span>`;
-      const row = r => { const a = pct(r.a), w = Math.max(pct(r.b) - a, .6), end = a > 75 ? " tl-end" : ""; // near the right edge the label sits left of the bar
-        return r.ms ? `<div class="tl-row" data-a="openfolder:${r.f.id}"><span class="tl-name">${ic("flag", 13, "var(--text-tertiary)")}<span>${esc(r.ms.name)}</span></span><span class="tl-track"><span class="tl-bar${end}" style="left:${a}%;width:${w}%"><span class="tl-fill" style="width:${projProgress(r.f)}%"></span><span class="tl-lbl">${esc(r.ms.name)} · ${r.ms.end}</span></span>${today}</span></div>`
-          : `<div class="tl-row" data-a="open:timeline|${r.x.id}" data-drag="timeline:${r.x.id}" draggable="true"><span class="tl-name">${ic("chart-gantt", 13, "var(--text-tertiary)")}<span>${esc(r.x.name)}</span></span><span class="tl-track"><span class="tl-bar${end}" style="left:${a}%;width:${w}%"><span class="tl-lbl">${esc(r.x.name)} · ${fmtShort(r.x.end)}</span></span>${today}</span></div>`; };
-      const group = ({ f, rows }) => `<div class="tl-row tl-group"${f ? ` data-a="openfolder:${f.id}" data-drop="${f.id}"` : ""}><span class="tl-name">${f ? folderIcon(f, 14) : ic("folder-x", 14, "var(--text-tertiary)")}<span>${f ? esc(fpath(f.id).map(p => p.name).join(" / ")) : "No folder"}</span>${f && f.project ? `<span class="tl-tag">${ic("folder-kanban", 11)}Project${f.project.target ? " · " + esc(f.project.target) : ""}</span>` : ""}</span>
-          <span class="tl-gact"><span class="mono">${rows.length || ""}</span><button class="btn sm ghost" data-a="newtimeline:${f ? f.id : ""}" title="Add a timeline to ${f ? esc(f.name) : "no folder"}">${ic("plus", 13)}Timeline</button></span></div>`
-        + (rows.length ? rows.map(row).join("") : `<div class="tl-row tl-none"><span class="tl-name">No timelines yet</span><span class="tl-track">${today}</span></div>`);
-      const acts = `<button class="btn sm" data-a="newtimeline">${ic("plus", 13)}New timeline</button><button class="btn sm primary" data-a="newproject">${ic("plus", 13)}New project</button>`;
-      return header("Timelines", { lead: ic("chart-gantt", 16, "var(--text-secondary)"), actions: acts }) +
-        (groups.length ? `<div class="scroll"><div class="tl"><div class="tl-row tl-head"><span class="tl-name label-mono">Folder</span><span class="tl-track tl-months" style="grid-template-columns:repeat(${n},1fr)">${months}</span></div>${groups.map(group).join("")}</div></div>`
-          : emptyState("chart-gantt", "No timelines yet", "Add timelines to any folder — as many as you like. Project folders show their milestones here too.", `<button class="btn" data-a="newtimeline">New timeline</button><button class="btn primary" data-a="newproject">New project</button>`));
+      // one lane per folder in tree order; folders with nothing dated only with "Empty folders", project folders always;
+      // "Add" and each lane's "+" create only the existing kinds (ToDo, event, phase, goal) or put a deck on a timeline
+      const order = [], walk = pid => kids(pid).forEach(f => { order.push(f.id); walk(f.id); }); walk(null);
+      const chart = tlChart(order.concat(null), f => !!(f && (f.project || S.tlEmpty)));
+      return header("Timelines", { lead: ic("chart-gantt", 16, "var(--text-secondary)"), actions: `<button class="btn sm" data-a="tl-add-any">${ic("plus", 13)}Add</button>` }) + tlToolbar(true) +
+        (chart ? `<div class="scroll tlv-scroll" data-keepx="all">${chart}</div>`
+          : emptyState("chart-gantt", "Nothing dated yet", "Every folder is a timeline of its ToDos with a due date, events, phases, goals with a target date, flashcard reviews and logged time. Add one here or date something elsewhere.",
+            `${D.folders.length ? `<button class="btn" data-a="tl-empty">Show empty folders</button>` : ""}<button class="btn primary" data-a="tl-add-any">Add something</button>`));
     }
     if (page === "horizons") {
       // one horizon page: its name, column names and subtitles are edited in place; columns scroll sideways once they no longer fit
@@ -824,7 +1122,7 @@
         const items = D.horizons.filter(x => x.page === pg.id && x.h === h.id);
         return `<div class="hz-col"><div class="hz-head"><span class="label-mono editable hz-name" contenteditable="true" data-edit="hz-col:${pg.id}:${h.id}" data-ph="Untitled" spellcheck="false">${esc(h.name)}</span><span class="mono" style="color:var(--text-tertiary)">${items.length}</span><button class="ib sm" data-a="hz-col-menu:${pg.id}|${h.id}" title="Column options">${ic("ellipsis", 14)}</button></div>
           <div class="hz-sub editable" contenteditable="true" data-edit="hz-sub:${pg.id}:${h.id}" data-ph="Add a subtitle…">${esc(h.sub || "")}</div>
-          ${items.map(x => { const c = conf[x.conf] || conf.idea; return `<div class="hz-card" data-a="open:goal|${x.id}" data-drag="goal:${x.id}" draggable="true"><div class="hz-t">${esc(x.title)}</div>${x.desc ? `<div class="hz-d">${esc(x.desc)}</div>` : ""}<div class="hz-meta">${folderChip("goal", x)}<span class="chip">${ic(c[0], 13, c[1])}${c[2]}</span></div></div>`; }).join("")}
+          ${items.map(x => { const c = conf[x.conf] || conf.idea; return `<div class="hz-card" data-a="open:goal|${x.id}" data-drag="goal:${x.id}" draggable="true"><div class="hz-t">${esc(x.title)}</div>${x.desc ? `<div class="hz-d">${esc(x.desc)}</div>` : ""}<div class="hz-meta">${folderChip("goal", x)}<span class="chip">${ic(c[0], 13, c[1])}${c[2]}</span>${x.target ? `<span class="chip" title="Target date">${ic("flag", 13)}${fmtShort(x.target)}</span>` : ""}</div></div>`; }).join("")}
           <button class="hz-add" data-a="newgoal:${pg.id}|${h.id}">${ic("plus", 14)}Add goal</button></div>`;
       };
       const acts = `<button class="btn sm" data-a="hz-col-add:${pg.id}">${ic("plus", 13)}Column</button><button class="btn sm primary" data-a="newgoal:${pg.id}|">${ic("plus", 13)}New goal</button><button class="ib" data-a="hz-page-menu:${pg.id}" title="Page options">${ic("ellipsis")}</button>`;
@@ -842,7 +1140,7 @@
         ? `<button class="btn sm" data-a="timer">${ic("square", 12, "var(--danger)")}Stop <span class="mono" id="timer-clock">${fmtClock(Date.now() - t.start)}</span></button>`
         : `<button class="btn sm primary" data-a="timer">${ic("play", 12)}Start timer</button>`;
       const cur = todo(t.todo);
-      return header("Time tracking", { lead: ic("timer", 16, "var(--text-secondary)"), mid: `<span class="mono" style="color:var(--text-tertiary);margin-left:6px">Week of 12 Oct · ${fmtH(total)}h logged</span>`,
+      return header("Time tracking", { lead: ic("timer", 16, "var(--text-secondary)"), mid: `<span class="mono" style="color:var(--text-tertiary);margin-left:6px">Week of ${fmtShort(iso(addD(TODAY, -TODAY_IDX)))} · ${fmtH(total)}h logged</span>`,
         actions: `<button class="chip" data-a="timer-todo">${ic("circle", 13)}${esc(cur ? cur.text.slice(0, 28) : "Pick a ToDo")}</button>${timerBtn}` }) +
         `<div class="scroll"><div class="ts">${head}${rows}${foot}</div></div>`;
     }
@@ -990,7 +1288,7 @@
       ${row("URL", "Members reach the workspace here.", `<span class="mono" style="color:var(--text-secondary)">chameleon.app/${esc(D.workspace.name.toLowerCase())}</span>`)}
       ${row("Auto-assign", "Assign new work items to their creator.", sw("autoAssign"))}
       ${row("Public links", "Allow sharing read-only links outside the workspace.", sw("publicLinks"))}
-      ${row("Demo data", "Everything is saved in this browser. Start over with the original sample data.", `<button class="btn sm danger-btn" data-a="reset-data">${ic("rotate-ccw", 13)}Reset</button>`)}</div>
+      ${row("Workspace data", "Everything is saved in this browser. Start over with only the sample folder.", `<button class="btn sm danger-btn" data-a="reset-data">${ic("rotate-ccw", 13)}Reset</button>`)}</div>
       <div style="margin-top:16px;display:flex;justify-content:flex-end"><button class="btn primary" data-a="savews">Save changes</button></div>`;
     else if (page === "members") body = `<h1>Members</h1><p class="desc">${Object.keys(D.people).length} people have access to this workspace.</p><div class="box">${Object.keys(D.people).map((n, k) => row(`<span style="display:flex;gap:8px;align-items:center">${av(n, 20)}${esc(n)}</span>`, n.toLowerCase().replace(" ", ".") + "@chameleon.app", `<span class="chip">${k === 0 ? "Owner" : "Member"}${ic("chevron-down", 12)}</span>`)).join("")}</div>
       <div style="margin-top:16px;display:flex;justify-content:flex-end"><button class="btn primary" data-a="toast:Invite link copied">${ic("plus", 14)}Invite people</button></div>`;
@@ -1023,6 +1321,49 @@
   const addIso = (s, n) => iso(addD(fromIso(s), n));
   const isoDiff = (a, b) => Math.round((fromIso(b) - fromIso(a)) / 864e5);
   const TODAY_ISO = iso(TODAY);
+
+  /* review schedule and time log: what the folder timelines show besides ToDos, events, phases and goals */
+  // decks: sr = { on, every (days), next (ISO) } and the sessions studied so far; older saves start from "last studied"
+  const agoDays = s => { const m = /^(\d+)([hdw])$/.exec(s || ""); return !m ? 0 : m[2] === "d" ? +m[1] : m[2] === "w" ? +m[1] * 7 : 0; };
+  D.decks.forEach(k => { k.sessions = k.sessions || []; if (!k.sr) k.sr = { on: true, every: 2, next: addIso(TODAY_ISO, 2 - agoDays(k.last)) }; });
+  // time log: { id, date, min, folder?, todo?, deck?, note } — the folder comes from the ToDo or deck unless it is set
+  D.timeLog = D.timeLog || [];
+  const logFolder = e => "folder" in e ? e.folder || null : e.todo ? (todo(e.todo) || {}).folder || null : e.deck ? (D.decks.find(k => k.id === e.deck) || {}).folder || null : null;
+  // a finished session: well known (80%+) doubles the gap to the next review, otherwise it is due again tomorrow
+  function deckReviewed(k, good, total, min) {
+    k.sessions.push({ date: TODAY_ISO, good, total });
+    const sr = k.sr; sr.on = true;
+    sr.every = good / Math.max(1, total) >= .8 ? Math.min(60, Math.max(1, sr.every || 1) * 2) : 1; sr.next = addIso(TODAY_ISO, sr.every);
+    D.timeLog.push({ id: uid("tm"), date: TODAY_ISO, min, deck: k.id });
+  }
+  // minutes per day for one folder: this week's time sheet plus the log
+  function heatOf(fid) {
+    const out = {}, add = (d, m) => { out[d] = (out[d] || 0) + m; }, mon = addD(TODAY, -TODAY_IDX);
+    D.timeEntries.forEach(e => { const t = todo(e.todo); if (t && (t.folder || null) === fid) e.hours.forEach((h, i) => h && add(iso(addD(mon, i)), Math.round(h * 60))); });
+    D.timeLog.forEach(e => { if (logFolder(e) === fid) add(e.date, e.min); });
+    return out;
+  }
+  const fmtMin = m => m < 60 ? m + " min" : fmtH(m / 60) + "h";
+  // the time sheet and study minutes hold one week: a new week moves the hours into the log and starts empty
+  const thisMonday = iso(addD(TODAY, -TODAY_IDX));
+  if (D.timeWeek && D.timeWeek !== thisMonday) {
+    D.timeEntries.forEach(e => e.hours.forEach((h, i) => { if (h) D.timeLog.push({ id: uid("tm"), date: addIso(D.timeWeek, i), min: Math.round(h * 60), todo: e.todo }); }));
+    D.timeEntries = []; D.studyMinutes = [0, 0, 0, 0, 0, 0, 0];
+  }
+  D.timeWeek = thisMonday;
+  // the sample folder (demo.js) is written as if today were 13 Oct 2026: once, all its dates move so they sit around the real today
+  if ((D.demosAdded || []).length && !D.demoDated) {
+    const n = isoDiff("2026-10-13", TODAY_ISO), mine = x => String(x.id).startsWith("demo-"), day = d => d && addIso(d, n);
+    const label = d => { const [dd, mon] = d.split(" "), x = addD(new Date(2026, MONTHS.indexOf(mon), +dd), n); return String(x.getDate()).padStart(2, "0") + " " + MONTHS[x.getMonth()]; };
+    D.todos.filter(mine).forEach(t => { if (t.due) t.due = label(t.due); });
+    D.events.filter(mine).forEach(e => { e.date = day(e.date); if (e.endDate) e.endDate = day(e.endDate); });
+    D.timelines.filter(mine).forEach(x => { x.start = day(x.start); x.end = day(x.end); });
+    D.horizons.filter(mine).forEach(g => { if (g.target) g.target = day(g.target); });
+    D.decks.filter(mine).forEach(k => { k.sr.next = day(k.sr.next); k.sessions.forEach(x => { x.date = day(x.date); }); });
+    D.timeLog.filter(mine).forEach(e => { e.date = day(e.date); });
+    D.folders.filter(mine).forEach(f => { if (f.project && f.project.target) f.project.target = label(f.project.target); if (f.desc) f.desc = f.desc.replace(" on 20 November", ""); });
+    D.demoDated = true;
+  }
   S.cal = { view: store.get("calView", "week"), date: TODAY_ISO, mini: null, q: "", ghost: null, scroll: true, ed: null, custom: false, cdraft: null, scopeCb: null };
   const nowMin = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
   const fmtT = m => { const h = Math.floor(m / 60) % 24, mm = String(m % 60).padStart(2, "0"); return CP().h12 ? `${h % 12 || 12}${m % 60 ? ":" + mm : ""}${h < 12 ? "am" : "pm"}` : `${String(h).padStart(2, "0")}:${mm}`; };
@@ -1362,12 +1703,15 @@
       <input id="cq-title" class="cq-title" placeholder="${g.type === "task" ? "Add a ToDo" : "Add title"}" autocomplete="off" value="${esc(g.title || "")}">
       <div class="seg cq-types">${CQ_TYPES.map(([k, l]) => `<button class="${g.type === k ? "on" : ""}" data-a="cq-type:${k}">${l}</button>`).join("")}</div>
       <div class="cp-row">${ic("clock", 15, "var(--text-tertiary)")}<div>${when}</div></div>
-      ${g.type === "task" ? "" : `<div class="cp-row">${ic("calendar", 15, "var(--text-tertiary)")}<div><button class="chip" data-a="cq-cal"><i class="cal-dot" style="--c:${calCol(c)}"></i>${esc(c.name || "Calendar")}${ic("chevron-down", 12)}</button></div></div>`}
-      <div class="cp-foot">${g.type === "task" ? "" : `<button class="btn sm ghost" data-a="cq-more">More options</button>`}<button class="btn sm primary" data-a="cq-save">Save</button></div>`;
+      ${g.type === "task" && g.allDay ? "" : `<div class="cp-row">${ic("calendar", 15, "var(--text-tertiary)")}<div><button class="chip" data-a="cq-cal"><i class="cal-dot" style="--c:${calCol(c)}"></i>${esc(c.name || "Calendar")}${ic("chevron-down", 12)}</button></div></div>`}
+      <div class="cp-row">${ic("folder", 15, "var(--text-tertiary)")}<div>${folderField(g.folder, "cq-folder")}</div></div>
+      <div class="cp-foot"><button class="btn sm ghost" data-a="cq-more">More options</button><button class="btn sm primary" data-a="cq-save">Save</button></div>`;
   }
+  // new things in the calendar start in the folder picked last time
+  S.cal.folder = folder(store.get("calFolder", null)) ? store.get("calFolder", null) : null;
   function startQuick(g) {
     if (calPop) { calPop.remove(); calPop = null; }
-    S.cal.ghost = Object.assign({ cal: defCal(), type: "event" }, g, g.allDay ? { end: g.end || g.date } : {});
+    S.cal.ghost = Object.assign({ cal: defCal(), type: "event", folder: S.cal.folder }, g, g.allDay ? { end: g.end || g.date } : {});
     render();
     const el = document.querySelector(".cal-main .ghost"); if (!el) return;
     openCalPop(el, quickHtml(), "qc"); calPop.querySelector("#cq-title").focus();
@@ -1379,18 +1723,25 @@
   }
   const newEvent = (g, title = "") => ({ id: uid("e"), title: title || (g.type === "focus" ? "Focus time" : ""), type: g.type !== "event" ? g.type : undefined, cal: g.cal || defCal(), date: g.date,
     endDate: g.end && g.allDay && g.end !== g.date ? g.end : undefined, allDay: !!g.allDay, start: g.allDay ? undefined : g.start, end: g.allDay ? undefined : g.end,
-    reminders: !g.allDay && CP().reminder ? [CP().reminder] : [], guests: [], exdates: [], busy: g.type === "focus" ? "busy" : undefined });
+    reminders: !g.allDay && CP().reminder ? [CP().reminder] : [], guests: [], exdates: [], busy: g.type === "focus" ? "busy" : undefined, folder: g.folder || undefined });
+  // a task with a time becomes a ToDo and its time block (shown in the grid); an all-day task is only the ToDo (shown in the all-day row)
   function saveQuick() {
     const g = S.cal.ghost; if (!g) return;
-    const title = calPop.querySelector("#cq-title").value.trim(), snap = calSnap();
-    if (g.type === "task") D.todos.unshift({ id: uid("t"), text: title || "Untitled ToDo", due: fmtDay(fromIso(g.date)), prio: 0, folder: null });
-    else D.events.push(newEvent(g, title));
-    closeCalPop(true); render(); undoToast(g.type === "task" ? "ToDo created" : "Event saved", snap);
+    const title = calPop.querySelector("#cq-title").value.trim(), snap = calSnap(), fid = g.folder || null;
+    S.cal.folder = fid; store.set("calFolder", fid);
+    if (g.type === "task") {
+      const t = { id: uid("t"), text: title || "Untitled ToDo", due: fmtDay(fromIso(g.date)), prio: 0, folder: fid };
+      // the folder sits on the ToDo only, so the block doesn't show twice in the folder
+      if (!g.allDay) { t.dur = g.end - g.start; D.events.push(Object.assign(newEvent(Object.assign({}, g, { type: "event", folder: null }), t.text), { todo: t.id })); }
+      D.todos.unshift(t);
+    } else D.events.push(newEvent(g, title));
+    if (fid) revealFolder(fid);
+    closeCalPop(true); render(); undoToast((g.type === "task" ? (g.allDay ? "ToDo created" : "ToDo planned") : "Event saved") + (fid ? " in " + folderName(fid) : ""), snap);
   }
+  // from the Create menu: the full editor at the next hour (a task there gets its time block too)
   function openNew(type = "event") {
-    if (type === "task") return openTodoDialog({ due: fmtDay(fromIso(S.cal.date)) });
     const s = S.cal.date === TODAY_ISO ? Math.min(1380, Math.ceil((nowMin() + 1) / 60) * 60) : 540;
-    openEditor(null, newEvent({ type, date: S.cal.date, start: s, end: Math.min(1440, s + CP().duration), allDay: false }));
+    openEditor(null, newEvent({ type, date: S.cal.date, start: s, end: Math.min(1440, s + CP().duration), allDay: false, folder: S.cal.folder }));
   }
 
   /* undo: a snapshot of events and ToDos taken before each change */
@@ -1432,9 +1783,9 @@
     const field = (icon, body) => `<div class="ce-f">${ic(icon, 16, "var(--text-tertiary)")}<div class="ce-fb">${body}</div></div>`;
     const seg = (act, cur, opts) => `<div class="seg">${opts.map(([k, l]) => `<button class="${cur === k ? "on" : ""}" data-a="${act}:${k}">${l}</button>`).join("")}</div>`;
     return `<div class="dialog cal-ed" role="dialog" aria-modal="true">
-      <div class="dh"><span class="pill-crumb">${ic("calendar", 13)}Calendar</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">${isNew ? "New event" : "Edit event"}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
+      <div class="dh"><span class="pill-crumb">${ic("calendar", 13)}Calendar</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">${d.type === "task" ? "New task" : isNew ? "New event" : "Edit event"}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
       <div class="db">
-        <input class="big" id="ce-title" placeholder="Add title" value="${esc(d.title || "")}" autocomplete="off">
+        <input class="big" id="ce-title" placeholder="${d.type === "task" ? "Add a ToDo" : "Add title"}" value="${esc(d.title || "")}" autocomplete="off">
         <div class="ce-types">${seg("ce-type", d.type || "event", CQ_TYPES)}</div>
         ${field("clock", `<div class="ce-when"><input class="input ce-date" id="ce-date" type="date" value="${d.date}">${d.allDay ? "" : `<input class="input ce-time" id="ce-start" type="time" step="900" value="${minToInput(d.start)}"><span>–</span>${d.endDate ? `<input class="input ce-date" id="ce-enddate" type="date" value="${d.endDate}">` : ""}<input class="input ce-time" id="ce-end" type="time" step="900" value="${minToInput(d.end)}">`}${d.allDay ? `<span>–</span><input class="input ce-date" id="ce-enddate" type="date" value="${d.endDate || d.date}">` : ""}</div>
           <div class="ce-when"><label class="ce-check"><button class="switch${d.allDay ? " on" : ""}" data-a="ce-allday" role="switch" aria-checked="${!!d.allDay}"></button>All day</label>${d.allDay ? "" : `<label class="ce-check"><button class="switch${d.endDate ? " on" : ""}" data-a="ce-multi" role="switch" aria-checked="${!!d.endDate}"></button>Ends another day</label>`}<span class="mono ce-tz">GMT${tzLabel()}</span></div>
@@ -1487,7 +1838,17 @@
   }
   function saveEd() {
     syncEd(); const { d, occ } = S.cal.ed;
-    if (d.type === "task") { closeLayer(); openTodoDialog({ due: fmtDay(fromIso(d.date)) }); const t = layer.querySelector("#dtitle"); t.value = d.title || ""; return; }
+    S.cal.folder = d.folder || null; store.set("calFolder", S.cal.folder);
+    let taskSnap = null;
+    if (d.type === "task") {
+      if (d.allDay) { closeLayer(); openTodoDialog({ due: fmtDay(fromIso(d.date)), folder: d.folder || null }); const t = layer.querySelector("#dtitle"); t.value = d.title || ""; return; }
+      // a task at a time: the ToDo plus its time block, which keeps it out of the all-day row
+      taskSnap = calSnap(); d.title = (d.title || "").trim() || "Untitled ToDo";
+      const t = { id: uid("t"), text: d.title, due: fmtDay(fromIso(d.date)), prio: 0, folder: d.folder || null };
+      if (!d.endDate && d.end > d.start) t.dur = d.end - d.start;
+      D.todos.unshift(t); delete d.type; delete d.folder; d.todo = t.id; // the folder sits on the ToDo only
+      if (t.folder) revealFolder(t.folder);
+    }
     if (d.allDay) { delete d.start; delete d.end; if (d.endDate === d.date) delete d.endDate; }
     else { if (d.endDate === d.date) delete d.endDate; if (!d.endDate && d.end <= d.start) d.end = Math.min(1440, d.start + CP().duration); }
     d.title = (d.title || "").trim(); ["loc", "desc", "folder"].forEach(k => { if (!(d[k] || "").trim()) delete d[k]; });
@@ -1495,9 +1856,9 @@
     if (d.vis === "default") delete d.vis; if (d.type === "event") delete d.type; if (d.busy === "busy") delete d.busy;
     if (d.rrule && d.rrule.freq !== "weekly") delete d.rrule.days;
     const orig = D.events.find(e => e.id === d.id);
-    if (!orig) { const snap = calSnap(); D.events.push(d); return finishEd("Event saved", snap); }
+    if (!orig) { const snap = taskSnap || calSnap(); D.events.push(d); return finishEd(taskSnap ? "ToDo planned" : "Event saved", snap); }
     if (orig.rrule && occ) return askScope("Edit recurring event", scope => applyEdit(orig, occ.split("@")[1], d, scope));
-    const snap = calSnap(); Object.keys(orig).forEach(k => delete orig[k]); Object.assign(orig, d); finishEd("Event saved", snap);
+    const snap = taskSnap || calSnap(); Object.keys(orig).forEach(k => delete orig[k]); Object.assign(orig, d); finishEd(taskSnap ? "ToDo planned" : "Event saved", snap);
   }
   function finishEd(text, snap) { S.cal.ed = null; closeLayer(); render(); undoToast(text, snap); }
   // apply a changed occurrence `d` of the series `ev` to this occurrence, this and the following ones, or the whole series
@@ -1696,6 +2057,10 @@
     const a = document.activeElement; if (!layer && !calPop && !(a && /INPUT|TEXTAREA/.test(a.tagName))) render(); else save();
   }
   setInterval(calReminderTick, 30000); setTimeout(calReminderTick, 1500);
+  // a new day: reload so every date follows, unless something is being edited
+  setInterval(() => { const a = document.activeElement; if (new Date().getDate() !== TODAY.getDate() && !layer && !menuEl && !calPop && !(a && /INPUT|TEXTAREA/.test(a.tagName))) { store.set("data", D); location.reload(); } }, 60000);
+  // the inbox's "Happening now" and "Ended" cards follow the clock while nothing is being edited
+  setInterval(() => { const a = document.activeElement; if (S.route === "pin/inbox" && !layer && !menuEl && !(a && /INPUT|TEXTAREA/.test(a.tagName))) render(); }, 60000);
   setInterval(() => document.querySelectorAll(".cal-now").forEach(n => n.style.top = nowMin() / 60 * HOUR + "px"), 60000);
 
   // keyboard shortcuts on the calendar page (Google Calendar's keys); returns true when handled
@@ -1874,15 +2239,16 @@
     "cal-rsvp": (v) => { const [key, k] = v.split("|"), o = occFind(key); if (!o) return; o.ev.rsvp = k; render(); if (calPop) calPop.innerHTML = occPopHtml(o); toast({ yes: "You're going", no: "Declined", maybe: "Maybe" }[k]); },
     "cal-task-done": (v) => { const t = todo(v); if (!t) return; t.done = !t.done; closeCalPop(true); render(); toast(t.done ? "ToDo completed" : "ToDo reopened"); },
     "cal-task-del": (v) => { closeCalPop(true); trashItem("todo", v); render(); },
-    "cal-undo": (v, el) => { if (!calUndo) return; const s = JSON.parse(calUndo); D.events = s.events; D.todos = s.todos; calUndo = null; el.closest(".toast").remove(); closeCalPop(true); render(); toast("Undone"); },
+    "cal-undo": (v, el) => { if (!calUndo) return; Object.assign(D, JSON.parse(calUndo)); calUndo = null; el.closest(".toast").remove(); closeCalPop(true); render(); toast("Undone"); },
     "cal-scope": () => { const v = layer.querySelector("input[name=scope]:checked").value, cb = S.cal.scopeCb; S.cal.scopeCb = null; closeLayer(); if (cb) cb(v); },
     "cq-type": (v) => { S.cal.ghost.type = v; redrawQuick(); },
+    "cq-folder": (v, el) => folderPicker(el, S.cal.ghost.folder || null, fid => { S.cal.ghost.folder = fid; redrawQuick(); }),
     "cq-cal": (v, el) => openMenu(el, D.calendars.filter(c => !c.readonly).map(c => ({ lead: `<span style="width:15px;display:grid;place-items:center"><i class="cal-dot" style="--c:${calCol(c)}"></i></span>`, label: c.name, check: S.cal.ghost.cal === c.id, run: () => { S.cal.ghost.cal = c.id; redrawQuick(); } }))),
     "cq-save": () => saveQuick(),
     "cq-more": () => { const g = S.cal.ghost, title = calPop.querySelector("#cq-title").value.trim(); openEditor(null, newEvent(g, title)); },
     "ce-save": () => saveEd(),
     "ce-del": () => { const { d, occ } = S.cal.ed; delOcc(occ || d.id + "@" + d.date); },
-    "ce-type": (v) => { syncEd(); const d = S.cal.ed.d; d.type = v; if (v === "focus" && !d.title) d.title = "Focus time"; if (v === "task") return saveEd(); redrawEd(); },
+    "ce-type": (v) => { syncEd(); const d = S.cal.ed.d; d.type = v; if (v === "focus" && !d.title) d.title = "Focus time"; redrawEd(); },
     "ce-allday": () => { syncEd(); const d = S.cal.ed.d; d.allDay = !d.allDay; delete d.endDate; if (!d.allDay && d.start == null) { d.start = 540; d.end = 540 + CP().duration; } redrawEd(); },
     "ce-multi": () => { syncEd(); const d = S.cal.ed.d; if (d.endDate) delete d.endDate; else d.endDate = addIso(d.date, 1); redrawEd(); },
     "ce-wd": (v) => { syncEd(); const r = S.cal.ed.d.rrule, k = +v; r.days = r.days || [fromIso(S.cal.ed.d.date).getDay()]; r.days = r.days.includes(k) ? (r.days.length > 1 ? r.days.filter(x => x !== k) : r.days) : r.days.concat(k); redrawEd(); },
@@ -1917,7 +2283,7 @@
     });
     if (sbKeep) root.querySelector(".sidebar").scrollTop = sbKeep;
     if (sameRoute) { const s = root.querySelector(".content .scroll"); if (s) s.scrollTop = keep; }
-    calAfterRender();
+    calAfterRender(); tlAfterRender();
     const log = document.getElementById("chatlog"); if (log) log.scrollTop = log.scrollHeight;
     const selSticky = root.querySelector(".sticky-card.sel"); if (selSticky && !sameRoute) selSticky.scrollIntoView({ block: "nearest" });
     const alog = document.getElementById("asstlog"); if (alog) alog.scrollTop = alog.scrollHeight;
@@ -2060,6 +2426,7 @@
       { icon: "folder-input", label: "Move to folder…", run: () => folderPicker(el, x.folder || null, fid => moveItem(t, id, fid)) },
       { icon: "star", color: x.starred ? "var(--warning)" : "", label: x.starred ? "Unstar" : "Star", run: () => { x.starred = !x.starred; render(); } },
       ...(t === "todo" ? [{ icon: x.done ? "circle" : "circle-check", label: x.done ? "Mark as open" : "Mark as done", run: () => { x.done = !x.done; render(); } }] : []),
+      ...(t === "deck" ? [{ icon: "repeat", label: "Review schedule  ·  " + srLabel(x) + "…", run: () => deckSrMenu(el, x) }] : []),
       "-",
       { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => { const here = S.route === T.route(x) && T.fam === "content"; trashItem(t, id); here ? go(t === "note" ? "work/notes" : t === "canvas" ? "work/canvas" : t === "chat" ? "ai/new" : t === "file" ? "files/trash" : S.lastRoute[S.curProd]) : render(); } },
     ]);
@@ -2088,7 +2455,7 @@
   function openPlanDialog(t, preset = {}, editId) {
     const x = editId && find(t, editId); if (editId && !x) return;
     S.pdraft = t === "goal"
-      ? Object.assign({ t, name: "", desc: "", page: curHzPage().id, h: null, conf: "on", folder: null }, preset, x ? { id: x.id, name: x.title, desc: x.desc || "", page: x.page, h: x.h, conf: x.conf, folder: x.folder || null } : {})
+      ? Object.assign({ t, name: "", desc: "", page: curHzPage().id, h: null, conf: "on", folder: null, target: "" }, preset, x ? { id: x.id, name: x.title, desc: x.desc || "", page: x.page, h: x.h, conf: x.conf, folder: x.folder || null, target: x.target || preset.target || "" } : {})
       : Object.assign({ t, name: "", start: TODAY_ISO, end: addIso(TODAY_ISO, 27), folder: null }, preset, x ? { id: x.id, name: x.name, start: x.start, end: x.end, folder: x.folder || null } : {});
     if (t === "goal") { const d = S.pdraft; d.page = hzPage(d.page).id; d.h = hzCol(d).id; }
     openLayer(planDialogHtml(), l => { const n = l.querySelector("#pd-name"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
@@ -2101,24 +2468,25 @@
     const pg = d.t === "goal" && hzPage(d.page);
     const body = d.t === "goal" ? (D.hzPages.length > 1 ? field("columns-3", `<span class="chip" data-a="pd-page" title="Horizon page">${ic("telescope", 13)}${esc(pg.name || "Untitled")}${ic("chevron-down", 12)}</span>`) : "")
         + field("telescope", `<div class="seg hz-seg">${pg.cols.map(c => `<button class="${d.h === c.id ? "on" : ""}" data-a="pd-set:h|${c.id}">${esc(c.name || "Untitled")}</button>`).join("")}</div>`) + field("activity", seg("conf"))
+        + field("flag", `<div class="ce-when"><input class="input ce-date" id="pd-target" type="date" value="${d.target || ""}"><span class="pd-hint">${d.target ? "Target date · shown on the timeline of " + (f ? esc(f.name) : "“No folder”") : "Target date (optional) · puts the goal on its folder's timeline"}</span></div>`)
       : field("calendar-range", `<div class="ce-when"><input class="input ce-date" id="pd-start" type="date" value="${d.start}"><span>–</span><input class="input ce-date" id="pd-end" type="date" value="${d.end}"></div>`);
     return `<div class="dialog" role="dialog" aria-modal="true">
       <div class="dh"><span class="pill-crumb">${f ? folderIcon(f, 13) + esc(f.name) : ic(PD_CRUMB[d.t][0], 13) + (d.t === "goal" ? esc(pg.name || "Untitled") : PD_CRUMB[d.t][1])}</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">${isNew ? "New" : "Edit"} ${T.label.toLowerCase()}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
-      <div class="db"><input class="big" id="pd-name" placeholder="${d.t === "goal" ? "What do you want to reach?" : "Timeline name"}" value="${esc(d.name)}" autocomplete="off">
+      <div class="db"><input class="big" id="pd-name" placeholder="${d.t === "goal" ? "What do you want to reach?" : "Phase name, e.g. Exam prep"}" value="${esc(d.name)}" autocomplete="off">
         ${d.t === "goal" ? `<textarea id="pd-desc" class="fd-desc" placeholder="Add a description…">${esc(d.desc || "")}</textarea>` : ""}
         ${body}${field("folder", folderField(d.folder, "pd-folder"))}</div>
-      <div class="df">${isNew ? "" : `<button class="btn danger-btn" data-a="pd-trash">${ic("trash-2", 14)}Move to trash</button>`}<span style="flex:1"></span><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="pd-save">${isNew ? "Create " + T.label.toLowerCase() : "Save"} ${kbd([MOD, "⏎"])}</button></div></div>`;
+      <div class="df">${isNew ? "" : `<button class="btn danger-btn" data-a="pd-trash">${ic("trash-2", 14)}Move to trash</button>`}${!isNew && d.t === "timeline" ? `<button class="btn" data-a="pd-done">${ic(find("timeline", d.id).done ? "circle" : "circle-check", 14)}${find("timeline", d.id).done ? "Mark as open" : "Mark as done"}</button>` : ""}<span style="flex:1"></span><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="pd-save">${isNew ? "Create " + T.label.toLowerCase() : "Save"} ${kbd([MOD, "⏎"])}</button></div></div>`;
   }
   function syncPlanDraft() {
     const d = S.pdraft, v = id => { const el = layer && layer.querySelector("#" + id); return el ? el.value : null; };
-    d.name = v("pd-name") ?? d.name; d.desc = v("pd-desc") ?? d.desc; d.start = v("pd-start") || d.start; d.end = v("pd-end") || d.end;
+    d.name = v("pd-name") ?? d.name; d.desc = v("pd-desc") ?? d.desc; d.target = v("pd-target") ?? d.target; d.start = v("pd-start") || d.start; d.end = v("pd-end") || d.end;
   }
   function redrawPlanDialog() { syncPlanDraft(); if (!layer) return; layer.innerHTML = planDialogHtml(); layer.firstElementChild.style.animation = "none"; }
   function savePlanDialog() {
     syncPlanDraft();
     const d = S.pdraft, name = d.name.trim();
     if (!name) { const n = layer.querySelector("#pd-name"); n && n.focus(); return; }
-    const fields = d.t === "goal" ? { title: name, desc: (d.desc || "").trim(), page: d.page, h: d.h, conf: d.conf, folder: d.folder } : { name, start: d.start, end: d.end < d.start ? d.start : d.end, folder: d.folder };
+    const fields = d.t === "goal" ? { title: name, desc: (d.desc || "").trim(), page: d.page, h: d.h, conf: d.conf, folder: d.folder, target: d.target || undefined } : { name, start: d.start, end: d.end < d.start ? d.start : d.end, folder: d.folder };
     const x = d.id && find(d.t, d.id);
     if (x) Object.assign(x, fields); else TYPES[d.t].list().push(Object.assign({ id: uid(d.t === "goal" ? "g" : "tl") }, fields));
     if (d.folder) revealFolder(d.folder);
@@ -2187,7 +2555,7 @@
         <div class="label-mono" style="margin:14px 0 8px">Colour</div><div class="fd-colors">${colors}</div>
         <div class="box" style="margin-top:18px">
           ${row(`${ic("library-big", 14)} Knowledge Base`, kbDesc, sw(kbOn, "fd-kb"))}
-          ${row(`${ic("folder-kanban", 14)} Project`, "Track progress, a target date and milestones for everything in this folder.", sw(!!d.project, "fd-project"))}
+          ${row(`${ic("folder-kanban", 14)} Project`, "Track progress and a target date for everything in this folder.", sw(!!d.project, "fd-project"))}
           ${d.project ? row("Target date", "Shown on the folder page and in Timelines.", `<input class="input" id="fd-target" value="${esc(d.project.target || "")}" placeholder="e.g. 15 Dec" style="min-width:140px">`) : ""}
         </div></div>
       <div class="df"><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="fd-save">${isNew ? "Create folder" : "Save"}</button></div></div>`;
@@ -2195,7 +2563,7 @@
   function openFolderSettings(id, preset = {}) {
     const f = folder(id);
     S.fdraft = f ? JSON.parse(JSON.stringify(f)) : Object.assign({ id: null, name: "", parent: null, icon: "folder", color: "", desc: "" }, preset);
-    if (S.fdraft.project === true) S.fdraft.project = { target: "", milestones: [] };
+    if (S.fdraft.project === true) S.fdraft.project = { target: "" };
     openLayer(folderDialogHtml(), l => { const n = l.querySelector("#fd-name"); n.focus(); n.select(); });
   }
   // keep typed values, then redraw the dialog in place
@@ -2252,7 +2620,7 @@
     else if (t === "sticky") { const id = uid("s"); D.stickies.unshift({ id, text: "", color: "amber", updated: "now", folder: fid }); go("work/stickies/" + id); setTimeout(() => { const el = document.querySelector(`[data-edit="sticky:${id}"]`); el && el.focus(); }); }
     else if (t === "page") { const id = uid("pg"); D.pages.push({ id, icon: "file-text", title: "Untitled", body: [""], folder: fid }); go("wiki/" + id); setTimeout(() => { const h = document.querySelector("[data-edit^='page-title']"); if (h) { h.focus(); document.execCommand && document.execCommand("selectAll"); } }); }
   }
-  const QC = { plan: [["todo", "circle", "ToDo", ["C"]], ["event", "calendar", "Event"], ["timeline", "chart-gantt", "Timeline"], ["goal", "telescope", "Horizon goal"], ["project", "folder-kanban", "Project folder"]], content: [["note", "file-text", "Note"], ["canvas", "layout-dashboard", "Canvas"], ["sticky", "sticky-note", "Sticky"], ["page", "book-open", "Learn page"]] };
+  const QC = { plan: [["todo", "circle", "ToDo", ["C"]], ["event", "calendar", "Event"], ["timeline", "chart-gantt", "Phase"], ["goal", "telescope", "Horizon goal"], ["project", "folder-kanban", "Project folder"]], content: [["note", "file-text", "Note"], ["canvas", "layout-dashboard", "Canvas"], ["sticky", "sticky-note", "Sticky"], ["page", "book-open", "Learn page"]] };
   function quickCreate(el, fid = ctxFolder(), fams = ["plan", "content"]) {
     const items = [];
     fams.forEach(fam => { items.push({ head: fam === "plan" ? "Plan" : "Content" }); QC[fam].forEach(([t, icon, label, k]) => items.push({ icon, label, kbd: k, run: () => createItem(t, fid) })); });
@@ -2420,6 +2788,24 @@
     "pd-set": (v) => { const [k, val] = v.split("|"); syncPlanDraft(); S.pdraft[k] = val; redrawPlanDialog(); },
     "pd-folder": (v, el) => { syncPlanDraft(); folderPicker(el, S.pdraft.folder, fid => { S.pdraft.folder = fid; redrawPlanDialog(); }); },
     "pd-save": () => savePlanDialog(),
+    "pd-done": () => { const x = find("timeline", S.pdraft.id); if (!x) return; x.done = !x.done; S.pdraft = null; closeLayer(); render(); toast(x.done ? "Phase done" : "Phase reopened"); },
+    "tl-todo": (v) => openTodoDialog({}, v),
+    "tl-layer": (v) => { S.tlLayers[v] = !S.tlLayers[v]; store.set("tlLayers", S.tlLayers); render(); },
+    "tl-empty": () => { S.tlEmpty = !S.tlEmpty; store.set("tlEmpty", S.tlEmpty); render(); },
+    "tl-add": (v, el) => tlAddMenu(el, v || null),
+    // the folder is picked in each dialog; a deck gets a folder so its reviews show
+    "tl-add-any": (v, el) => openMenu(el, [{ head: "Add to a timeline" }, ...tlNewItems(null),
+      { icon: "repeat", label: "Flashcard deck reviews…", run: () => openMenu(el, D.decks.length ? [{ head: "Which deck?" }, ...D.decks.map(k => ({ icon: "gallery-vertical-end", label: k.name + (k.folder ? "  ·  " + folderName(k.folder) : ""), run: () => A["deck-folder"](k.id, el) }))] : [{ icon: "gallery-vertical-end", label: "No decks yet" }]) }]),
+    "tl-scale": (v) => { S.tlPx = TL_PX[v]; store.set("tlPx", S.tlPx); Object.keys(tlKeep).forEach(k => delete tlKeep[k]); render(); },
+    "tl-today": () => document.querySelectorAll("[data-keepx]").forEach(el => { const tl = el.querySelector(".tlv"); tl && el.scrollTo({ left: Math.max(0, +tl.dataset.now - (el.clientWidth - TL_SIDE) * .3), behavior: "smooth" }); }),
+    // markers that share a spot: a menu to open one of them
+    "tl-cl": (v, el) => openMenu(el, (tlClusters[+v] || []).map(p => ({ icon: p.k === "todo" ? (p.x.done ? "circle-check" : "circle") : p.k === "event" ? "calendar" : "repeat", label: tlTip(p).split("\n")[0], run: () => { const [n, arg] = tlAct(p).split(/:(.*)/); A[n](arg, el); } }))),
+    // the folder's own page, on its Timeline tab
+    "tl-show": (v) => { if (!folder(v)) return; if (S.route !== "folder/" + v) go("folder/" + v); S.ftab = "timeline"; render(); },
+    "deck-sr": (v, el) => { const k = D.decks.find(x => x.id === v); k && deckSrMenu(el, k); },
+    // pick a folder for a deck; its reviews then show on that folder's timeline
+    "deck-folder": (v, el) => { const k = D.decks.find(x => x.id === v); if (!k) return;
+      folderPicker(el || document.querySelector(".content .ph"), k.folder || null, fid => { k.folder = fid; k.sr.on = true; if (k.sr.next < TODAY_ISO) k.sr.next = TODAY_ISO; if (fid) revealFolder(fid); render(); toast(fid ? `${k.name} reviews now show on ${folderName(fid)}` : `${k.name} removed from its folder`); }); },
     "pd-trash": () => { const d = S.pdraft; S.pdraft = null; closeLayer(); trashItem(d.t, d.id); render(); },
     qc: (v, el) => quickCreate(el, v || ctxFolder()),
     qcfam: (v, el) => { const [fam, fid] = v.split("|"); quickCreate(el, fid, [fam]); },
@@ -2429,10 +2815,10 @@
     "todo-done": (v) => { const t = todo(v); if (!t) return; t.done = !t.done; closeLayer(); render(); toast(t.done ? "ToDo done" : "ToDo reopened"); },
     toast: (v) => toast(v),
     upload: () => toast("Upload started"),
-    study: (v) => { S.study = { deck: v, i: 0, flipped: false, good: 0 }; go("wiki/flashcards/" + v); },
+    study: (v) => { S.study = { deck: v, i: 0, flipped: false, good: 0, started: Date.now() }; go("wiki/flashcards/" + v); },
     flip: () => { S.study.flipped = !S.study.flipped; render(); },
     rate: (v) => { const k = D.decks.find(x => x.id === S.study.deck), card = k.cards[S.study.i]; card.known = v === "good"; if (v === "good") S.study.good++; S.study.i++; S.study.flipped = false; k.last = "now";
-      if (S.study.i >= k.cards.length) logLearning("study", k.name, S.study.good, k.cards.length);
+      if (S.study.i >= k.cards.length) { logLearning("study", k.name, S.study.good, k.cards.length); deckReviewed(k, S.study.good, k.cards.length, S.study.started ? Math.max(1, Math.round((Date.now() - S.study.started) / 6e4)) : k.cards.length); }
       render(); },
     pick: (v) => { const p = S.practice; if (p.picked !== null) return; p.picked = +v; if (p.qs[p.i].options[p.picked] === p.qs[p.i].a) p.score++; render(); },
     "practice-next": () => { const p = S.practice; p.i++; p.picked = null; if (p.i >= p.qs.length) logLearning("practice", "Mixed decks", p.score, p.qs.length); render(); },
@@ -2461,11 +2847,11 @@
     "fd-color": (v) => { S.fdraft.color = v === "none" ? "" : v; redrawFolderDialog(); },
     "fd-kb": () => { syncFolderDraft(); const d = S.fdraft, parent = folder(d.parent), inh = parent ? kbState(parent).on : false; d.kb = !(d.kb != null ? d.kb : inh); redrawFolderDialog(); },
     "fd-kb-inherit": () => { syncFolderDraft(); delete S.fdraft.kb; redrawFolderDialog(); },
-    "fd-project": () => { syncFolderDraft(); S.fdraft.project = S.fdraft.project ? null : { target: "", milestones: [] }; redrawFolderDialog(); },
+    "fd-project": () => { syncFolderDraft(); S.fdraft.project = S.fdraft.project ? null : { target: "" }; redrawFolderDialog(); },
     "fd-parent": (v, el) => { syncFolderDraft(); folderPicker(el, S.fdraft.parent || null, pid => { S.fdraft.parent = pid; redrawFolderDialog(); }, S.fdraft.id ? subtreeIds(S.fdraft.id) : []); },
     "fdel-keep": (v) => deleteFolder(v, false),
     "fdel-all": (v) => deleteFolder(v, true),
-    "reset-data": () => confirmDelete("Reset demo data?", "All your changes in this browser are replaced by the original sample data.", () => { clearTimeout(saveTimer); store.set("data", null); store.set("route", "pin/inbox"); location.reload(); }),
+    "reset-data": () => confirmDelete("Reset workspace?", "Everything saved in this browser is deleted and the workspace starts over with only the sample folder.", () => { clearTimeout(saveTimer); store.set("data", null); store.set("route", "pin/inbox"); location.reload(); }),
     opensec: (v) => { const [key, route] = v.split("|"); S.closedSecs.delete(key); store.set("closedSecs", [...S.closedSecs]); go(route); },
     "kb-menu": (v, el) => openMenu(el, [
       { icon: "book-marked", label: "Open", run: () => go("files/kb/" + v) }, "-",
@@ -2535,8 +2921,15 @@
     "ibx-t": (v) => { S.ibxT = v; render(); },
     "ibx-n": (v) => { S.ibxN = v; render(); },
     // from the greeting or a tile: switch the tab, then scroll to its card (or open the full page when the card is hidden)
+    "ibx-all": () => { S.ibxAll = true; render(); },
+    "rev-open": (v) => openRev(v),
+    "rev-done": (v) => revDone(v),
+    "rev-later": (v) => openReschedule(v),
+    "rv-quick": (v) => { const i = layer && layer.querySelector("#rv-date"); if (i) i.value = addIso(TODAY_ISO, +v); },
+    "rv-save": () => saveReschedule(),
     "ibx-go": (v) => {
-      const [k, tab] = v.split(":"), id = k === "t" ? "todos" : "notes";
+      const [k, tab] = v.split(":"), id = k === "w" ? tab : k === "t" ? "todos" : "notes";
+      if (k === "w") { if (!S.ibx.some(w => w.id === id && w.on)) return toast(IBX_W[id][0] + " is hidden. Turn it on in Customize."); const el = document.getElementById("ibx-w-" + id); return el && el.scrollIntoView({ behavior: "smooth", block: "start" }); }
       if (k === "t") S.ibxT = tab; else S.ibxN = tab;
       if (!S.ibx.some(w => w.id === id && w.on)) return k === "t" ? go("pin/todos") : toast("Notifications are hidden. Turn them on in Customize.");
       render(); const el = document.getElementById("ibx-w-" + id); el && el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2673,6 +3066,7 @@
     if (e.target.id === "cd-h" && e.key === "Enter") { e.preventDefault(); A["cal-tdur"]("custom"); return; }
     if (e.target.id === "cq-title" && e.key === "Enter") { e.preventDefault(); saveQuick(); return; }
     if (e.target.id === "cc-name" && e.key === "Enter") { e.preventDefault(); saveCalDialog(); return; }
+    if (layer && S.rev && layer.querySelector(".rv") && e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); saveReschedule(); return; }
     if (e.target.id === "gd-date" && e.key === "Enter") { e.preventDefault(); A["cal-gd"](); return; }
     if (e.target.id === "cal-q" && e.key === "Enter") { e.preventDefault(); return; }
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && layer && S.draft && layer.querySelector("#dtitle")) { submitCreate(); return; }
