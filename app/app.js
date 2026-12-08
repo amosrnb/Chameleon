@@ -17,40 +17,55 @@
     D.demosAdded = (D.demosAdded || []).concat(window.DEMO.id);
   }
   D.folders.forEach(f => { if (f.project) delete f.project.milestones; }); // milestones are gone; project folders keep their target date
-  // horizon pages added after version 4: older saves get the Now / Next / Later page, and every goal sits on a page and column that exists
-  if (!D.hzPages || !D.hzPages.length) D.hzPages = [{ id: "hz-main", name: "Horizons", cols: [{ id: "now", name: "Now", sub: "This quarter" }, { id: "next", name: "Next", sub: "Next quarter" }, { id: "later", name: "Later", sub: "6–12 months" }] }];
-  D.horizons.forEach(g => { const p = D.hzPages.find(x => x.id === g.page) || D.hzPages[0]; g.page = p.id; if (!p.cols.some(c => c.id === g.h)) g.h = p.cols[0].id; });
-  // any other element on a horizon page is a card pointing at it: { id, page, h, t, ref, ord }; goals live on their page themselves;
-  // t "box" is a plain text box that can later be turned into an element: { id, page, h, t, text, folder, ord }
-  D.hzRefs = (D.hzRefs || []).filter(r => D.hzPages.some(p => p.id === r.page));
-  D.hzRefs.forEach(r => { const p = D.hzPages.find(x => x.id === r.page); if (!p.cols.some(c => c.id === r.h)) r.h = p.cols[0].id; });
-  // Learn pages are gone: what older saves hold in them becomes notes, also in the trash and on horizon pages
+  // Horizons became Goals: a goal sits in Now, Next or Later (by the position of its old column), has a status and milestones;
+  // text boxes from horizon pages became notes, the other cards there only pointed at elements that stay where they are
+  const GOAL_HS = [{ id: "now", name: "Now", sub: "This quarter" }, { id: "next", name: "Next", sub: "Next quarter" }, { id: "later", name: "Later", sub: "6–12 months" }];
+  if (D.hzPages) {
+    D.horizons.forEach(g => { const p = D.hzPages.find(x => x.id === g.page) || D.hzPages[0], i = p ? p.cols.findIndex(c => c.id === g.h) : -1; if (i >= 0) g.h = GOAL_HS[Math.min(i, 2)].id; });
+    (D.hzRefs || []).filter(r => r.t === "box" && (r.text || "").trim()).forEach(r => { const lines = r.text.trim().split("\n"); D.notes.unshift({ id: r.id, title: lines[0].trim(), body: lines.slice(1).join("\n").trim(), labels: [], updated: "now", folder: r.folder || null }); });
+    D.trash = D.trash.filter(e => e.type !== "hzpage");
+    delete D.hzPages; delete D.hzRefs;
+  }
+  D.horizons.forEach(g => { if (!D.boards && !GOAL_HS.some(c => c.id === g.h)) g.h = "now"; if (!["on", "risk", "off", "idea"].includes(g.conf)) g.conf = "idea"; if (!g.steps) g.steps = []; delete g.page; });
+  D.trash.forEach(e => { if (e.type === "goal") delete e.item.page; });
+  // Learn pages are gone: what older saves hold in them becomes notes, also in the trash
   const pageToNote = p => ({ id: p.id, title: p.title === "Untitled" ? "" : p.title, body: p.body.join("\n\n").trim(), labels: [], updated: "now", folder: p.folder || null, starred: p.starred });
   (D.pages || []).forEach(p => D.notes.push(pageToNote(p))); delete D.pages;
   D.trash.filter(e => e.type === "page").forEach(e => { e.type = "note"; e.item = pageToNote(e.item); });
-  D.hzRefs.filter(r => r.t === "page").forEach(r => { r.t = "note"; });
   // phases are gone as well: multi-day events do the same job
-  delete D.timelines; D.trash = D.trash.filter(e => e.type !== "timeline"); D.hzRefs = D.hzRefs.filter(r => r.t !== "timeline");
+  delete D.timelines; D.trash = D.trash.filter(e => e.type !== "timeline");
+  // spaces, one per area of life: older saves and a fresh start get a first space that holds everything there is (see spaceSync)
+  // stickies went into notes: a sticky is a note without a title
+  const stickyNote = x => ({ id: x.id, title: "", body: x.text || "", labels: [], updated: x.updated || "now", folder: x.folder || null, space: x.space, starred: x.starred });
+  (D.stickies || []).forEach(x => D.notes.unshift(stickyNote(x))); delete D.stickies;
+  D.trash.filter(e => e.type === "sticky").forEach(e => { e.type = "note"; e.item = stickyNote(e.item); });
+  const firstSpaces = !(D.spaces && D.spaces.length);
+  if (firstSpaces) D.spaces = [{ id: "sp-main", name: "Personal", icon: "house", color: "blue" }];
+  // priorities in greys: the icon tells them apart, red is kept for what is overdue (saved data still has the old colors)
+  const PRIO_COLORS = ["var(--text-tertiary)", "var(--text-primary)", "var(--text-secondary)", "var(--text-secondary)", "var(--text-tertiary)"];
+  D.priorities.forEach(p => { if (PRIO_COLORS[p.id]) p.color = PRIO_COLORS[p.id]; });
+  D.todos.forEach(t => { if (t.done && !("doneAt" in t)) t.doneAt = null; });
+  const syncDone = () => D.todos.forEach(t => { if (t.done) { if (t.doneAt === undefined) t.doneAt = TODAY_ISO; } else if ("doneAt" in t) delete t.doneAt; });
   let saveTimer = 0;
   const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => store.set("data", D), 150); };
 
   /* ---------- state ---------- */
+  const LAST_DEFAULT = { plan: "plan/timelines", work: "work/notes", wiki: "wiki/flashcards", files: "files/folders", ai: "ai/new", settings: "settings/general" };
   const S = {
-    route: store.get("route", "pin/inbox"),
+    route: firstSpaces ? "start" : store.get("route", "start"),
+    space: firstSpaces ? null : store.get("space", null), // the open space; null = Start, which covers every space at once
+    lastSpace: store.get("lastSpace", null), // where new things go while Start is open
+    spaceAt: store.get("spaceAt", {}), // last page per space: its tab opens there
+    lastRoutes: store.get("lastRoutes", {}), // last page per product, per space
     theme: store.get("theme", "dark"),
     collapsed: innerWidth < 900, // on narrow screens the sidebar overlays content, so start closed
     closedSecs: new Set(store.get("closedSecs", [])),
     openFolders: new Set(store.get("openFolders", [])),
     curProd: store.get("prod", "work"), // product whose sidebar is shown ("pin/…" and "folder/…" routes keep it)
-    lastRoute: { plan: "plan/timelines", work: "work/notes", wiki: "wiki/flashcards", files: "files/folders", ai: "ai/new", settings: "settings/general" },
+    get lastRoute() { const k = this.space || "_start"; return this.lastRoutes[k] || (this.lastRoutes[k] = Object.assign({}, LAST_DEFAULT)); },
     draft: null, // ToDo being created in the dialog
     fdraft: null, // folder being created or edited in the settings dialog
-    ftab: "plan", // tab on the folder page: plan | elements | content | folders | timeline
-    elemView: store.get("elemView", "list"), // folder page, Plan, Elements and Content tabs: list | boxes
-    ibxT: "today", // inbox ToDo tab: today | upcoming | undated
-    ibxN: null, // inbox notification tab: new | all (null: new while anything is unread)
-    ibx: null, // inbox widgets [{ id, on, size }], loaded on first visit
-    ibxRows: store.get("ibxRows", 6), // rows per inbox list
+    ftab: "list", // the folder page shows its lists, or (from "…") the folder's timeline
     prefs: { notifications: true, digest: false, autoAssign: true, publicLinks: false },
     chatSeq: 3,
     study: { deck: null, i: 0, flipped: false, good: 0 }, // flashcard session
@@ -67,7 +82,9 @@
     asst: { open: false, chatId: null, draft: "", model: "Claude Sonnet 5.5", mode: "build" },
   };
 
-  if (!/^(pin|folder)$/.test(S.route.split("/")[0])) S.curProd = S.route.split("/")[0];
+  if (!/^(pin|folder|start)$/.test(S.route.split("/")[0])) S.curProd = S.route.split("/")[0];
+  else if (S.curProd === "settings") S.curProd = "work";
+  if (/^plan\/time\/(entries|week|reports)$/.test(S.route)) S.tmTab = S.route.split("/")[2]; // the address names the tab
 
   /* ---------- helpers ---------- */
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -81,10 +98,10 @@
   const kbd = keys => keys.map(k => `<span class="kbd">${k}</span>`).join("");
   const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const nav = (route, icon, label, extra = {}) => {
-    const active = S.route === route || (extra.match && S.route.startsWith(extra.match));
+    const m = extra.match, active = S.route === route || (!!m && (S.route === m || S.route.startsWith(m.endsWith("/") ? m : m + "/"))); // whole route segments only: "plan/time" is not "plan/timelines"
     const lead = extra.lead || (extra.emoji ? `<span class="emoji">${extra.emoji}</span>` : ic(icon, 16, extra.color));
     const on = extra.active != null ? extra.active : active;
-    return `<button class="nav${on ? " active" : ""}${extra.sub ? " sub" : ""}" data-a="${extra.action || "go:" + route}"${extra.pad ? ` style="padding-left:${extra.pad}px"` : ""}${extra.drag ? ` data-drag="${extra.drag}" draggable="true"` : ""}>${lead}<span class="lbl">${esc(label)}</span>${extra.count ? `<span class="count">${extra.count}</span>` : ""}</button>`;
+    return `<button class="nav${on ? " active" : ""}${extra.sub ? " sub" : ""}" data-a="${extra.action || "go:" + route}"${extra.pad ? ` style="padding-left:${extra.pad}px"` : ""}${extra.drag ? ` data-drag="${extra.drag}" draggable="true"` : ""}${extra.attrs || ""}>${lead}<span class="lbl">${esc(label)}</span>${extra.count ? `<span class="count">${extra.count}</span>` : ""}</button>`;
   };
 
   /* ---------- elements: one registry for every type ---------- */
@@ -92,12 +109,10 @@
   const TYPES = {
     todo: { fam: "plan", label: "ToDo", plural: "ToDos", icon: x => x.done ? "circle-check" : "circle", list: () => D.todos, name: x => x.text, route: () => "pin/todos" },
     event: { fam: "plan", label: "Event", plural: "Events", icon: x => x.type === "focus" ? "headphones" : "calendar", list: () => D.events, name: x => x.title || "(No title)", route: () => "pin/calendar" },
-    goal: { fam: "plan", label: "Goal", plural: "Goals", icon: () => "telescope", list: () => D.horizons, name: x => x.title, route: x => "plan/horizons/" + hzPage(x.page).id },
-    note: { fam: "content", label: "Note", plural: "Notes", icon: () => "file-text", list: () => D.notes, name: x => x.title || "Untitled", route: x => "work/notes/" + x.id },
+    goal: { fam: "plan", label: "Goal", plural: "Goals", icon: () => "goal", list: () => D.horizons, name: x => x.title, route: x => { const p = goalPlace(x); return p ? "plan/boards/" + p.b.id : "plan/boards"; } },
+    note: { fam: "content", label: "Note", plural: "Notes", icon: () => "file-text", list: () => D.notes, name: x => x.title || (x.body || "").split("\n")[0].slice(0, 48) || "Untitled", route: x => "work/notes/" + x.id },
     canvas: { fam: "content", label: "Canvas", plural: "Canvases", icon: () => "layout-dashboard", list: () => D.canvases, name: x => x.name, route: x => "work/canvas/" + x.id },
-    sticky: { fam: "content", label: "Sticky", plural: "Stickies", icon: () => "sticky-note", list: () => D.stickies, name: x => (x.text.split("\n")[0] || "Empty sticky").slice(0, 32), route: x => "work/stickies/" + x.id },
     deck: { fam: "content", label: "Deck", plural: "Decks", icon: () => "gallery-vertical-end", list: () => D.decks, name: x => x.name, route: x => "wiki/flashcards/" + x.id },
-    hzpage: { fam: "content", label: "Horizon page", plural: "Horizon pages", icon: () => "columns-3", list: () => D.hzPages, name: x => x.name || "Untitled", route: x => "plan/horizons/" + x.id },
     file: { fam: "content", label: "File", plural: "Files", icon: x => x.icon || "file", list: () => D.files, name: x => x.name, route: x => "files/file/" + x.id },
     chat: { fam: "content", label: "Chat", plural: "Chats", icon: () => "message-square", list: () => D.chats, name: x => x.title, route: x => "ai/" + x.id },
   };
@@ -125,191 +140,257 @@
   const projProgress = f => { const ts = deepItems(f.id, ["todo"]).map(i => i.x); return ts.length ? Math.round(ts.filter(t => t.done).length / ts.length * 100) : 0; };
   const projects = () => D.folders.filter(f => f.project);
   const revealFolder = id => fpath(id).forEach(f => S.openFolders.add(f.id));
+
+  /* ---------- spaces: Start shows every space, a space only its own folders and elements ---------- */
+  // top-level folders and elements without a folder carry `space`; subfolders and everything in a folder take it from there
+  const SPACE_ICONS = ["house", "graduation-cap", "briefcase", "code", "rocket", "heart", "dumbbell", "palette", "music", "globe", "book-open", "flask-conical", "megaphone", "user-round", "sprout", "plane"];
+  const spaceById = id => D.spaces.find(s => s.id === id);
+  const lastSpaceId = () => spaceById(S.lastSpace) ? S.lastSpace : D.spaces[0].id;
+  const spaceTile = (s, size = 18) => `<span class="sp-tile" style="--c:${FOLDER_COLORS[s.color || ""] || "var(--text-secondary)"};width:${size}px;height:${size}px">${ic(s.icon || "box", Math.round(size * .62))}</span>`;
+  const spaceName = x => { const s = D.spaces.length > 1 && x && spaceById(x.space); return s ? s.name : ""; }; // only worth saying with more than one space
+  const roots = sp => kids(null).filter(f => !sp || f.space === sp);
+  /* ---------- modules: beyond the core (ToDos, events, notes, files, folders) a space shows only what it switched on ---------- */
+  // a switched-off module is gone from the space: no sidebar entry, no type in "New", none of its elements in lists; nothing is deleted
+  const MODULES = [
+    { id: "learn", name: "Learn", icon: "graduation-cap", desc: "Decks, practice, tutor and learning progress" },
+    { id: "projects", name: "Projects", icon: "folder-kanban", desc: "Folders with a target date and progress, and a roadmap" },
+    { id: "boards", name: "Boards", icon: "square-kanban", desc: "Pages with columns to track goals, ToDos, events, decks and notes" },
+    { id: "time", name: "Time tracking", icon: "timer", desc: "Timer, week grid and reports" },
+    { id: "canvas", name: "Canvas", icon: "layout-dashboard", desc: "Free boards for flowcharts and sketches" },
+    { id: "ai", name: "AI", icon: "sparkles", desc: "Assistant, chats and sources", later: true },
+  ];
+  // a new space starts from a template; its modules can be changed at any time after
+  const SPACE_TPLS = [
+    { id: "school", name: "School", icon: "graduation-cap", mods: ["learn", "boards"], desc: "Subjects with decks, practice and goal boards" },
+    { id: "project", name: "Project", icon: "rocket", mods: ["projects", "boards", "time", "canvas"], desc: "Target dates, boards, time tracking and canvas" },
+    { id: "blank", name: "Blank", icon: "square-dashed", mods: [], desc: "Only the core" },
+  ];
+  // spaces from before modules keep everything they could do; Goals became Boards
+  D.spaces.forEach(s => { if (Array.isArray(s.mods)) s.mods = s.mods.map(m => m === "goals" ? "boards" : m); });
+  D.spaces.forEach(s => { if (!Array.isArray(s.mods)) s.mods = MODULES.filter(m => !m.later).map(m => m.id); });
+  const modOn = (sp, m) => { const s = spaceById(sp); return !!(s && s.mods.includes(m)); };
+  const modHere = m => S.space ? modOn(S.space, m) : D.spaces.some(s => s.mods.includes(m)); // on Start: in any space
+  const tplOf = mods => SPACE_TPLS.find(t => t.mods.length === mods.length && t.mods.every(m => mods.includes(m)));
+  // the module of a page, an element type and a data list (none: the core)
+  const routeMod = r => { const [p, a] = r.split("/"); return p === "wiki" ? "learn" : p === "ai" || (p === "files" && a === "kb") ? "ai" : p === "work" && a === "canvas" ? "canvas" : p === "plan" ? { timelines: "projects", roadmap: "projects", goals: "boards", boards: "boards", time: "time" }[a || "timelines"] || null : null; };
+  const TYPE_MOD = { goal: "boards", deck: "learn", canvas: "canvas", chat: "ai" };
+  const LIST_MOD = { horizons: "boards", boards: "boards", decks: "learn", canvases: "canvas", chats: "ai", timeLog: "time" };
+  // keep `space` right on everything before each render: a folder follows its top folder, an element its folder, a ToDo's time block
+  // its ToDo, tracked time what it was tracked on; whatever has none yet was just made, so it belongs to the open space
+  // (on Start: the space opened last).
+  function spaceSync() {
+    const ids = new Set(D.spaces.map(s => s.id)), fb = S.space || lastSpaceId(), own = x => ids.has(x.space) ? x.space : (x.space = fb);
+    D.folders.forEach(f => { const top = fpath(f.id)[0] || f; f.space = top === f ? own(f) : own(top); });
+    const fsp = new Map(D.folders.map(f => [f.id, f.space]));
+    allItems().forEach(({ t, x }) => { const blk = t === "event" && x.todo && todo(x.todo); x.space = blk ? blk.space : fsp.get(x.folder) || own(x); });
+    (D.boards || []).forEach(own);
+    D.timeLog.forEach(e => { const src = e.todo ? todo(e.todo) : e.deck ? find("deck", e.deck) : null; e.space = fsp.get(logFolder(e)) || (src && src.space) || own(e); });
+    D.trash.forEach(e => { if (e.item) e.item.space = fsp.get(e.item.folder) || own(e.item); });
+  }
+  // while a space is open, every list in the page only holds that space's part: the full lists come back right after drawing
+  const SCOPED = ["folders", "todos", "events", "horizons", "boards", "notes", "canvases", "decks", "files", "chats", "timeLog"];
+  function scoped(draw) {
+    const mods = new Map(D.spaces.map(sp => [sp.id, sp.mods])), keep = k => x => (!S.space || x.space === S.space) && (!LIST_MOD[k] || (mods.get(x.space) || []).includes(LIST_MOD[k]));
+    const full = {}; SCOPED.forEach(k => { full[k] = D[k]; D[k] = D[k].filter(keep(k)); });
+    try { return draw(); } finally { SCOPED.forEach(k => { D[k] = full[k]; }); }
+  }
+  // the space a page belongs to: a folder's or an element's own; null for pages every space shares
+  function routeSpace(route) {
+    const [p, a] = route.split("/");
+    if (p === "folder") { const f = folder(a); return f ? f.space : null; }
+    if (!a || /^(start|pin|settings)$/.test(p)) return null;
+    const hit = allItems().find(({ t, x }) => TYPES[t].fam === "content" && TYPES[t].route(x) === route);
+    return hit ? hit.x.space : null;
+  }
   // Linear-style section: muted label followed by a small solid caret
   const section = (key, label, body, action = "", route) => `<div class="sec${S.closedSecs.has(key) ? " closed" : ""}" data-fold="sec:${key}"><div class="sec-head${route ? " linked" + (S.route === route || S.route.startsWith(route + "/") ? " active" : "") : ""}" data-a="${route ? "opensec:" + key + "|" + route : "sec:" + key}"><span>${label}</span>${route ? `<span class="caret-hit" data-a="sec:${key}" title="Expand / collapse"><span class="caret"></span></span>` : `<span class="caret"></span>`}${action}</div><div class="fold-body"${S.closedSecs.has(key) ? " inert" : ""}><div class="sec-body sb-group">${body}</div></div></div>`;
-  const unreadCount = () => D.inbox.filter(m => m.unread).length;
-  // horizon pages: unknown ids fall back to the first page, unknown columns to the page's first column
-  const hzPage = id => D.hzPages.find(p => p.id === id) || D.hzPages[0];
-  const hzCol = x => { const p = hzPage(x.page); return p.cols.find(c => c.id === x.h) || p.cols[0]; };
-  const curHzPage = () => hzPage(S.route.startsWith("plan/horizons/") ? S.route.split("/")[2] : null);
-  // a column's cards in their order, goals and everything else mixed; an element in the trash leaves until it is restored
-  const hzEntries = (pid, cid) => [
-    ...D.horizons.filter(g => g.page === pid && g.h === cid).map(x => ({ t: "goal", x, o: x })),
-    ...D.hzRefs.filter(r => r.page === pid && r.h === cid).map(o => ({ t: o.t, x: o.t === "box" ? o : find(o.t, o.ref), o })).filter(e => e.x),
-  ].sort((a, b) => (a.o.ord ?? 1e9) - (b.o.ord ?? 1e9));
-  // put an element into a column, before another element or at the end; on one page an element has one card, so it moves if it is there already
-  const hzFind = (t, id) => t === "box" ? D.hzRefs.find(r => r.t === "box" && r.id === id) : find(t, id);
-  function hzPut(t, id, pid, cid, before) {
-    const x = hzFind(t, id); if (!x) return;
-    let o = t === "goal" || t === "box" ? x : D.hzRefs.find(r => r.page === pid && r.t === t && r.ref === id);
-    if (!o) { o = { id: uid("hr"), t, ref: id }; D.hzRefs.push(o); }
-    const list = hzEntries(pid, cid).filter(e => e.o !== o), i = before ? list.findIndex(e => e.x === before) : -1;
-    o.page = pid; o.h = cid;
-    list.splice(i < 0 ? list.length : i, 0, { o });
-    list.forEach((e, n) => { e.o.ord = n; });
-  }
+  // a goal's place in time (Now, Next or Later), its status, and its progress from its milestones (null without any)
+  const GOAL_ST = [["on", "On track", "circle-check"], ["risk", "At risk", "circle-alert"], ["off", "Off track", "circle-x"], ["idea", "No status", "circle-dashed"]];
+  const goalSt = g => GOAL_ST.find(s => s[0] === g.conf) || GOAL_ST[3];
+  const goalPct = g => (g.steps || []).length ? Math.round(g.steps.filter(s => s.done).length / g.steps.length * 100) : null;
   // focus an inline-editable field and select its text
   const focusEdit = sel => setTimeout(() => { const el = document.querySelector(sel); if (!el) return; el.focus(); const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); });
 
   /* ---------- top bar & rail ---------- */
-  function topbar() {
+  // the switcher top left names where you are (Start or a space) and opens the menu that moves between them
+  const START_TILE = size => `<span class="sp-tile" style="--c:var(--text-secondary);width:${size}px;height:${size}px">${ic("house", Math.round(size * .62))}</span>`;
+  function topbar(start) {
+    const s = spaceById(S.space);
     return `<header class="topbar">
-      <button class="ws-switch" data-a="wsmenu"><span class="ws-logo">${D.workspace.initial}</span><span class="ws-name">${esc(D.workspace.name)}</span>${ic("chevron-down", 14, "var(--text-tertiary)")}</button>
-      <button class="search" data-a="palette" aria-label="Search">${ic("search", 14)}<span class="q">Search ${esc(D.workspace.name)}…</span>${kbd([MOD, "S"])}</button>
+      <button class="ws-switch" data-a="wsmenu" aria-haspopup="menu" title="Switch space">${s ? spaceTile(s, 22) : START_TILE(22)}<span class="ws-name">${s ? esc(s.name) : "Start"}</span>${ic("chevron-down", 14, "var(--text-tertiary)")}</button>
+      <button class="search" data-a="palette" aria-label="Search">${ic("search", 14)}<span class="q">Search ${esc(D.workspace.name)}…</span>${kbd([MOD, "K"])}</button>
       <div class="top-actions">
         <button class="ib" data-a="theme" title="Toggle theme">${ic(S.theme === "dark" ? "sun" : "moon")}</button>
         ${D.timer.running ? `<button class="btn sm tm-top" data-a="go:plan/time" title="Timer running · open Time tracking"><i class="tm-dot"></i><span class="mono" data-tm-clock>${tmClock()}</span></button>` : ""}
-        <button class="btn${S.asst.open ? "" : " ghost"}" data-a="asst-toggle" aria-pressed="${S.asst.open}">${ic(S.asst.open ? "x" : "sparkles", 14)}AI assistant</button>      </div>
+        ${start ? `<button class="ib top-me" data-a="usermenu" title="${esc(D.me)}" aria-label="Account">${av(D.me, 22)}</button>` : ""}</div>
     </header>`;
   }
-  function rail() {
-    const p = S.curProd;
-    const b = (id, icon, label, key) => `<button class="rail-btn${p === id ? " active" : ""}" data-a="product:${id}" aria-label="${label}"><span class="tile">${ic(icon, 20)}${id === "work" && unreadCount() && p !== "work" ? '<span class="rail-badge"></span>' : ""}</span><span class="rail-lbl">${label}</span><span class="tip">${label}${kbd([key])}</span></button>`;
-    return `<nav class="rail" aria-label="Products">${b("plan", "route", "Plan", "1")}${b("work", "kanban", "Work", "2")}${b("wiki", "notebook-text", "Learn", "3")}${b("files", "folder-open", "Files", "4")}${b("ai", "bot", "AI", "5")}
+  /* ---------- pages: every page the sidebar can show ---------- */
+  // area = where it sits on the rail; mod = the module it needs; kids = its sub-pages; D.nav keeps what is pinned to the top,
+  // what is hidden and the order in each group (the same for every space; a page whose module is off is left out there)
+  const AREAS = [["plan", "route", "Plan"], ["work", "kanban", "Work"], ["wiki", "notebook-text", "Learn"], ["files", "folder-open", "Files"]];
+  const PAGES = [
+    { k: "inbox", area: "plan", r: "pin/inbox", icon: "inbox", label: "Inbox", count: () => ibxOverdue().length },
+    { k: "calendar", area: "plan", r: "pin/calendar", icon: "calendar", label: "Calendar" },
+    { k: "todos", area: "plan", r: "pin/todos", icon: "list-checks", label: "ToDos" },
+    { k: "boards", area: "plan", r: "plan/boards", icon: "square-kanban", label: "Boards", mod: "boards", add: ["board-add", "New board"],
+      kids: () => D.boards.map(b => ({ r: "plan/boards/" + b.id, icon: "columns-3", label: b.name || "Untitled board" })) },
+    { k: "roadmap", area: "plan", r: "plan/timelines", icon: "chart-gantt", label: "Roadmap", mod: "projects" },
+    { k: "time", area: "plan", r: "plan/time", icon: "timer", label: "Time tracking", mod: "time",
+      kids: () => [["entries", "list", "Entries"], ["week", "calendar-range", "Week"], ["reports", "chart-column", "Reports"]].map(([t, icon, label]) => ({ r: "plan/time/" + t, icon, label })) },
+    { k: "notes", area: "work", r: "work/notes", icon: "notebook-pen", label: "Notes", add: ["note-add", "New note"],
+      kids: () => D.notes.map(n => ({ r: "work/notes/" + n.id, icon: "file-text", label: TYPES.note.name(n), drag: "note:" + n.id })) },
+    { k: "canvas", area: "work", r: "work/canvas", icon: "layout-dashboard", label: "Canvas", mod: "canvas", add: ["canvas-add", "New canvas"],
+      kids: () => D.canvases.map(b => ({ r: "work/canvas/" + b.id, icon: "layout-dashboard", label: b.name, drag: "canvas:" + b.id })) },
+    { k: "flashcards", area: "wiki", r: "wiki/flashcards", icon: "gallery-vertical-end", label: "Flashcards", mod: "learn" },
+    { k: "practice", area: "wiki", r: "wiki/practice", icon: "dumbbell", label: "Practice", mod: "learn",
+      kids: () => [{ r: "wiki/practice/test", icon: "clipboard-check", label: "Test" }, { r: "wiki/practice/braindump", icon: "brain", label: "Brain dump" }] },
+    { k: "tutor", area: "wiki", r: "wiki/tutor", icon: "graduation-cap", label: "AI Tutor", mod: "learn",
+      kids: () => [{ r: "wiki/tutor/chat", icon: "messages-square", label: "Conversation mode" }, { r: "wiki/tutor/summary", icon: "scroll-text", label: "Summary" }] },
+    { k: "progress", area: "wiki", r: "wiki/progress", icon: "trending-up", label: "Track & progress", mod: "learn" },
+    { k: "files", area: "files", r: "files/all", icon: "files", label: "All files", act: r => /^files\/(all|file)(\/|$)/.test(r) },
+    { k: "recent", area: "files", r: "files/recent", icon: "clock", label: "Recent" },
+    { k: "starred", area: "files", r: "files/starred", icon: "star", label: "Starred" },
+    { k: "trash", area: "files", r: "files/trash", icon: "trash-2", label: "Trash", count: () => D.trash.length },
+  ];
+  const NAV_DEFAULT = () => ({ pinned: ["inbox", "calendar", "todos"], hidden: [], order: {} });
+  D.nav = Object.assign(NAV_DEFAULT(), D.nav);
+  const pageByKey = k => PAGES.find(p => p.k === k);
+  const pageOf = r => PAGES.find(p => r === p.r || r.startsWith(p.r + "/")) || (r.startsWith("files/file/") ? pageByKey("files") : null);
+  const pageOn = p => !p.mod || (S.space ? modOn(S.space, p.mod) : modHere(p.mod));
+  const pinnedPages = (all = false) => D.nav.pinned.map(pageByKey).filter(p => p && (all || pageOn(p)));
+  // an area's pages in their order; without `all` only those the sidebar shows (switched on, not pinned, not hidden)
+  const areaKeys = a => { const o = D.nav.order[a] || [], at = p => { const i = o.indexOf(p.k); return i < 0 ? 100 + PAGES.indexOf(p) : i; }; return PAGES.filter(p => p.area === a).sort((x, y) => at(x) - at(y)).map(p => p.k); };
+  const areaPages = (a, all = false) => areaKeys(a).map(pageByKey).filter(p => !D.nav.pinned.includes(p.k) && (all || (pageOn(p) && !D.nav.hidden.includes(p.k))));
+  // the rail shows an area only while it has a page of its own to show
+  const areasHere = () => AREAS.filter(([a]) => areaPages(a).length);
+  const areaNow = () => { const ok = areasHere().map(x => x[0]); return ok.includes(S.curProd) ? S.curProd : ok[0] || "plan"; };
+  const areaRoute = a => { const last = S.lastRoute[a], pg = last && pageOf(last), list = areaPages(a); return pg && list.includes(pg) ? last : list.length ? list[0].r : "pin/inbox"; };
+  // put page k right before or after page ref, in the group k is in (the pinned group or its area)
+  function navPlace(k, ref, after) {
+    const pin = D.nav.pinned.includes(k), area = pageByKey(k).area, list = pin ? D.nav.pinned.slice() : areaKeys(area);
+    if (!list.includes(ref) || k === ref) return;
+    list.splice(list.indexOf(k), 1); list.splice(list.indexOf(ref) + (after ? 1 : 0), 0, k);
+    if (pin) D.nav.pinned = list; else D.nav.order[area] = list;
+  }
+  // one step up or down among the pages the sidebar shows (all = among every page of the group, as the settings list them)
+  function navMove(k, d, all) {
+    const p = pageByKey(k), sib = (D.nav.pinned.includes(k) ? pinnedPages(all) : areaPages(p.area, all)).map(x => x.k), j = sib.indexOf(k) + d;
+    if (j < 0 || j >= sib.length) return; navPlace(k, sib[j], d > 0); render();
+  }
+  function navPin(k, on, ref, after) {
+    const p = pageByKey(k); if (!p) return;
+    D.nav.pinned = D.nav.pinned.filter(x => x !== k);
+    if (on) { D.nav.hidden = D.nav.hidden.filter(x => x !== k); D.nav.pinned.push(k); }
+    else if (pageOf(S.route) === p) S.curProd = p.area; // the page you are on: its area's sidebar now shows it
+    if (ref) navPlace(k, ref, after);
+    render(); toast(on ? p.label + " pinned to the top" : p.label + " back in " + AREAS.find(a => a[0] === p.area)[2]);
+  }
+  function navHide(k, hide) {
+    const p = pageByKey(k); if (!p) return;
+    D.nav.hidden = D.nav.hidden.filter(x => x !== k);
+    if (hide) { D.nav.hidden.push(k); D.nav.pinned = D.nav.pinned.filter(x => x !== k); }
+    render(); toast(hide ? p.label + " hidden · Settings › Sidebar shows it again" : p.label + " shown");
+  }
+  // right-click on a page in the sidebar
+  function navMenu(el, k) {
+    const p = pageByKey(k); if (!p) return;
+    const pin = D.nav.pinned.includes(k), sib = pin ? pinnedPages() : areaPages(p.area), i = sib.indexOf(p);
+    openMenu(el, [
+      { icon: pin ? "pin-off" : "pin", label: pin ? "Unpin from the top" : "Pin to the top", run: () => navPin(k, !pin) },
+      ...(i > 0 ? [{ icon: "arrow-up", label: "Move up", run: () => navMove(k, -1) }] : []),
+      ...(i >= 0 && i < sib.length - 1 ? [{ icon: "arrow-down", label: "Move down", run: () => navMove(k, 1) }] : []),
+      { icon: "eye-off", label: "Hide from the sidebar", run: () => navHide(k, true) },
+      "-",
+      { icon: "sliders-horizontal", label: "Customize sidebar…", run: () => go("settings/sidebar") },
+    ]);
+  }
+  function rail(cur) {
+    const b = (id, icon, label, key) => `<button class="rail-btn${cur === id ? " active" : ""}" data-a="product:${id}" aria-label="${label}"><span class="tile">${ic(icon, 20)}</span><span class="rail-lbl">${label}</span><span class="tip">${label}${key ? kbd([key]) : ""}</span></button>`;
+    return `<nav class="rail" aria-label="Areas">${areasHere().map(([id, icon, label]) => b(id, icon, label)).join("")}
       <div class="rail-bottom">${b("settings", "settings", "Settings", ",")}<div class="rail-sep" style="margin:0"></div><button class="rail-btn" data-a="usermenu" aria-label="${esc(D.me)}"><span class="tile">${av(D.me, 22)}</span><span class="tip">${esc(D.me)}</span></button></div></nav>`;
   }
 
   /* ---------- sidebars ---------- */
-  // Linear-style header: workspace switcher left, search + round compose button right
-  // sidebar title bar: product name left, collapse button right
-  const PROD_NAMES = { plan: "Plan", work: "Work", wiki: "Learn", files: "Files", ai: "AI" };
-  function sbHead(compose, composeTitle) {
-    return `<div class="sb-titlebar"><span class="sb-name">${PROD_NAMES[S.curProd] || ""}</span><button class="ib" data-a="collapse" title="Collapse sidebar  [">${ic("panel-left")}</button></div>
-      <div class="sb-top"><div class="sb-tools">
-        <button class="ib" data-a="palette" title="Search  ${MOD}+S">${ic("search")}</button>
-        ${compose ? `<button class="ib compose" data-a="${compose}" title="${composeTitle}">${ic("square-pen")}</button>` : ""}
-      </div>${pinned()}</div>`;
-  }
-  function sbFoot() {
-    return `<div class="sb-foot"><button class="ib compose" data-a="shortcuts" title="Help and shortcuts">${ic("circle-help")}</button><span style="flex:1"></span><button class="ib" data-a="collapse" title="Collapse sidebar  [">${ic("panel-left")}</button></div>`;
-  }
-  // Pinned pages: shown at the top of every product sidebar; their routes ("pin/…") keep the current product's sidebar
-  function pinned() {
-    return `<div class="sb-group pinned">
-        ${nav("pin/inbox", "inbox", "Inbox", { count: unreadCount() || "" })}
-        ${nav("pin/calendar", "calendar", "Calendar")}
-        ${nav("pin/todos", "list-checks", "ToDos", { count: D.todos.filter(t => !t.done).length || "" })}
-      </div>`;
-  }
-  // expandable nav row (Notes, Canvas): click shows/hides its entries; "+" on hover adds one
-  // with `route`, the row itself opens that page and only the caret expands/collapses
-  function expandRow(id, icon, label, itemsHtml, addAction, addTitle, route) {
-    const open = S.openFolders.has(id), caret = route ? `<span class="caret-hit" data-a="tfold:${id}" title="${open ? "Collapse" : "Expand"}"><span class="caret"></span></span>` : `<span class="caret"></span>`;
+  // a page in the sidebar; with sub-pages it folds open (the caret), and the row itself opens the page
+  function navRow(p) {
+    const kids = p.kids && p.kids(), n = p.count && p.count(), dnd = ` data-nav="${p.k}" draggable="true"`;
+    if (!kids) return nav(p.r, p.icon, p.label, { match: p.r, active: p.act ? p.act(S.route) : null, count: n || "", attrs: dnd });
+    const id = "x-" + p.k, open = S.openFolders.has(id);
     return `<div class="tree${open ? " open" : ""}" data-fold="tree:${id}">
-      <button class="nav team${route && S.route === route ? " active" : ""}" data-a="${route ? "openrow:" + id + "|" + route : "tfold:" + id}" aria-expanded="${open}">${ic(icon)}<span class="lbl">${label}</span>${caret}${addAction ? `<span class="more" data-a="${addAction}" title="${addTitle}">${ic("plus", 14)}</span>` : ""}</button>
-      <div class="fold-body"${open ? "" : " inert"}><div class="fold-inner">${itemsHtml || `<div class="nav sub empty-sub"><span class="lbl">Empty</span></div>`}</div></div>
+      <button class="nav team${S.route === p.r ? " active" : ""}" data-a="openrow:${id}|${p.r}"${dnd} aria-expanded="${open}">${ic(p.icon)}<span class="lbl">${p.label}</span><span class="caret-hit" data-a="tfold:${id}" title="${open ? "Collapse" : "Expand"}"><span class="caret"></span></span>${p.add ? `<span class="more" data-a="${p.add[0]}" title="${p.add[1]}">${ic("plus", 14)}</span>` : ""}</button>
+      <div class="fold-body"${open ? "" : " inert"}><div class="fold-inner">${kids.map(k => nav(k.r, k.icon, k.label, { sub: true, drag: k.drag })).join("") || `<div class="nav sub empty-sub"><span class="lbl">Empty</span></div>`}</div></div>
     </div>`;
   }
+  function sbFoot() {
+    return `<div class="sb-foot"><button class="ib compose" data-a="shortcuts" title="Help and shortcuts">${ic("circle-help")}</button><button class="ib" data-a="go:settings/sidebar" title="Customize sidebar">${ic("sliders-horizontal")}</button><span style="flex:1"></span><button class="ib" data-a="collapse" title="Collapse sidebar  [">${ic("panel-left")}</button></div>`;
+  }
   const FOLDERS_SEC_ACT = `<span class="ib sm sec-act" data-a="newfolder" title="New folder">${ic("plus", 14)}</span>`;
-  function sidebarWork() {
-    return sbHead("qc", "Create  C") +
-      `<div class="sb-group">
-        ${expandRow("x-notes", "notebook-pen", "Notes", D.notes.map(n => nav("work/notes/" + n.id, "file-text", n.title || "Untitled", { sub: true, drag: "note:" + n.id })).join(""), "note-add", "New note", "work/notes")}
-        ${expandRow("x-canvas", "shapes", "Canvas", D.canvases.map(b => nav("work/canvas/" + b.id, "layout-dashboard", b.name, { sub: true, drag: "canvas:" + b.id })).join(""), "canvas-add", "New canvas", "work/canvas")}
-        ${nav("work/stickies", "sticky-note", "Stickies", { match: "work/stickies" })}
-      </div>
-      ${section("folders", "Folders", folderForest(), FOLDERS_SEC_ACT)}
+  // an area's sidebar: its name, search and "New", the pinned pages (the same in every area), the area's pages, the folders
+  function sidebarArea(a) {
+    const list = areaPages(a), name = (AREAS.find(x => x[0] === a) || [])[2] || "";
+    return `<div class="sb-titlebar"><span class="sb-name">${name}</span><button class="ib" data-a="collapse" title="Collapse sidebar  [">${ic("panel-left")}</button></div>
+      <div class="sb-top"><div class="sb-tools">
+        <button class="ib" data-a="palette" title="Search  ${MOD}+K">${ic("search")}</button>
+        <button class="ib compose" data-a="qc" title="New  C">${ic("square-pen")}</button>
+      </div><div class="sb-group pinned" data-navgrp="pinned">${pinnedPages().map(navRow).join("")}</div></div>
+      ${list.length ? `<div class="sb-group" data-navgrp="${a}">${list.map(navRow).join("")}</div>` : ""}
+      ${section("folders", "Folders", folderForest(), FOLDERS_SEC_ACT, "files/folders")}
       ${sbFoot()}`;
   }
-  function sidebarWiki() {
-    return sbHead("qc", "Create  C") +
-      `<div class="sb-group">
-        ${nav("wiki/flashcards", "gallery-vertical-end", "Flashcards", { match: "wiki/flashcards" })}
-        ${expandRow("x-practice", "dumbbell", "Practice", nav("wiki/practice/test", "clipboard-check", "Test", { sub: true }) + nav("wiki/practice/braindump", "brain", "Brain dump", { sub: true }), null, null, "wiki/practice")}
-        ${expandRow("x-tutor", "graduation-cap", "AI Tutor", nav("wiki/tutor/chat", "messages-square", "Conversation mode", { sub: true }) + nav("wiki/tutor/summary", "scroll-text", "Summary", { sub: true }), null, null, "wiki/tutor")}
-        ${nav("wiki/progress", "trending-up", "Track & progress")}
-      </div>
-      ${section("folders", "Folders", folderForest(), FOLDERS_SEC_ACT)}
-      ${sbFoot()}`;
-  }
-  const fileItem = f => nav("files/file/" + f.id, f.icon, f.name, { sub: true });
   const liveFiles = () => D.files;
   const kbTree = k => ({ id: k.id, name: k.name, items: liveFiles().filter(f => k.files.includes(f.name)) });
-  // events and goals open in a dialog instead of a page of their own
-  const DIALOG_TYPES = ["event", "goal"];
-  // one row of an element inside the sidebar tree; Plan elements share a page, so they never show as active
-  function treeItem({ t, x }, depth) {
-    const T = TYPES[t], route = T.route(x);
-    return nav(route, T.icon(x), T.name(x), { sub: true, pad: 30 + Math.min(depth, 4) * 14, drag: t + ":" + x.id, active: T.fam === "plan" ? false : null, color: t === "todo" && x.done ? "var(--success)" : "", action: DIALOG_TYPES.includes(t) ? `open:${t}|${x.id}` : null });
-  }
-  // a folder in the global tree: the row opens the folder page, the caret folds it open onto the same five sections as the
-  // folder page — Plan, Elements, Content and Folders fold open themselves, Timeline opens the folder's timeline
+  // a folder in the sidebar: the row opens the folder page, the caret folds out its subfolders; elements are only on the folder page
   function folderNode(f, depth) {
-    const open = S.openFolders.has(f.id), pad = 8 + Math.min(depth, 4) * 14, secPad = 8 + Math.min(depth + 1, 4) * 14;
-    const items = itemsIn(f.id), plan = items.filter(i => TYPES[i.t].fam === "plan"), cont = items.filter(i => TYPES[i.t].fam === "content"), sub = kids(f.id);
-    const treeSec = (key, icon, label, n, list) => { const id = f.id + ":" + key, on = S.openFolders.has(id);
-      return `<div class="tree${on ? " open" : ""}" data-fold="tree:${id}">
-        <button class="nav team" style="padding-left:${secPad}px" data-a="tfold:${id}" aria-expanded="${on}">${ic(icon, 15, "var(--text-tertiary)")}<span class="lbl">${label}</span><span class="caret"></span><span class="count">${n || ""}</span></button>
-        <div class="fold-body"${on ? "" : " inert"}><div class="fold-inner">${list || `<div class="nav sub empty-sub" style="padding-left:${secPad + 22}px"><span class="lbl">Empty</span></div>`}</div></div></div>`; };
-    const rows = list => list.map(i => treeItem(i, depth + 1)).join("");
-    const body = treeSec("plan", "calendar-check", "Plan", plan.length, rows(plan))
-      + treeSec("elements", "notebook-pen", "Elements", cont.filter(i => i.t !== "file").length, rows(cont.filter(i => i.t !== "file")))
-      + treeSec("content", "file", "Content", cont.filter(i => i.t === "file").length, rows(cont.filter(i => i.t === "file")))
-      + treeSec("folders", "folder", "Folders", sub.length, sub.map(k => folderNode(k, depth + 2)).join(""))
-      + `<button class="nav${S.route === "folder/" + f.id && S.ftab === "timeline" ? " active" : ""}" style="padding-left:${secPad}px" data-a="tl-show:${f.id}">${ic("chart-gantt", 15, "var(--text-tertiary)")}<span class="lbl">Timeline</span></button>`;
-    const n = deepItems(f.id).length;
+    const sub = kids(f.id), open = !!sub.length && S.openFolders.has(f.id), pad = 8 + Math.min(depth, 4) * 14;
     return `<div class="tree${open ? " open" : ""}" data-fold="tree:${f.id}">
-      <button class="nav team${S.route === "folder/" + f.id ? " active" : ""}" style="padding-left:${pad}px" data-a="openfolder:${f.id}" data-drop="${f.id}" data-drag="folder:${f.id}" draggable="true" aria-expanded="${open}">${folderIcon(f)}<span class="lbl">${esc(f.name)}</span><span class="caret-hit" data-a="tfold:${f.id}" title="${open ? "Collapse" : "Expand"}"><span class="caret"></span></span><span class="count">${n || ""}</span></button>
-      <div class="fold-body"${open ? "" : " inert"}><div class="fold-inner">${body}</div></div>
+      <button class="nav team${S.route === "folder/" + f.id ? " active" : ""}" style="padding-left:${pad}px" data-a="openfolder:${f.id}" data-drop="${f.id}" data-drag="folder:${f.id}" draggable="true"${sub.length ? ` aria-expanded="${open}"` : ""}>${folderIcon(f)}<span class="lbl">${esc(f.name)}</span>${sub.length ? `<span class="caret-hit" data-a="tfold:${f.id}" title="${open ? "Collapse" : "Expand"}"><span class="caret"></span></span>` : ""}</button>
+      ${sub.length ? `<div class="fold-body"${open ? "" : " inert"}><div class="fold-inner">${sub.map(k => folderNode(k, depth + 1)).join("")}</div></div>` : ""}
     </div>`;
   }
   const folderForest = () => kids(null).map(f => folderNode(f, 0)).join("") || `<div class="nav sub empty-sub" style="padding-left:8px"><span class="lbl">No folders yet</span></div>`;
-  // expandable list row used by the knowledge base collections (flat lists of files)
-  function folderTree(f, itemRow, icons = ["folder", "folder-open"]) {
-    const open = S.openFolders.has(f.id);
-    const items = f.items.length
-      ? f.items.map((it, n) => itemRow(it, n, f)).join("")
-      : `<div class="nav sub empty-sub"><span class="lbl">Empty</span></div>`;
-    return `<div class="tree${open ? " open" : ""}" data-fold="tree:${f.id}">
-      <button class="nav team" data-a="tfold:${f.id}" aria-expanded="${open}">${ic(open ? icons[1] : icons[0])}<span class="lbl">${esc(f.name)}</span><span class="caret"></span><span class="count">${f.items.length || ""}</span></button>
-      <div class="fold-body"${open ? "" : " inert"}><div class="fold-inner">${items}</div></div>
-    </div>`;
-  }
-  const stickyLabel = s => TYPES.sticky.name(s);
-  function sidebarPlan() {
-    return sbHead("qc", "Create  C") +
-      `<div class="sb-group">
-        ${nav("plan/timelines", "chart-gantt", "Timelines")}
-        ${expandRow("x-hz", "telescope", "Horizons", D.hzPages.map(p => nav("plan/horizons/" + p.id, "columns-3", p.name || "Untitled", { sub: true, drag: "hzpage:" + p.id })).join(""), "hz-page-add", "New horizon page", "plan/horizons")}
-        ${nav("plan/time", "timer", "Time tracking")}
-        ${nav("plan/analytics", "chart-column", "Analytics")}
-      </div>
-      ${section("folders", "Folders", folderForest(), FOLDERS_SEC_ACT)}
-      ${sbFoot()}`;
-  }
-  function sidebarFiles() {
-    return sbHead("upload", "Upload file") +
-      `<div class="sb-group">
-        ${nav("files/folders", "folders", "All folders")}
-        ${nav("files/recent", "clock", "Recent")}
-        ${nav("files/starred", "star", "Starred")}
-        ${nav("files/trash", "trash-2", "Trash", { count: D.trash.length || "" })}
-      </div>
-      ${section("folders", "Folders", folderForest(), FOLDERS_SEC_ACT, "files/folders")}
-      ${section("kbase", "Knowledge base", D.knowledge.map(k => folderTree(kbTree(k), fileItem, ["book-marked", "library-big"])).join(""), `<span class="ib sm sec-act" data-a="newcollection" title="New collection">${ic("plus", 14)}</span>`, "files/kb")}
-      ${sbFoot()}`;
-  }
-  function sidebarAI() {
-    return sbHead("go:ai/new", "New chat") +
-      `<div class="sb-group">${nav("ai/new", "message-square-plus", "New chat")}</div>
-      ${section("chats", "Recent chats", D.chats.map(c => nav("ai/" + c.id, "message-square", c.title, { drag: "chat:" + c.id })).join(""))}
-      ${section("folders", "Folders", folderForest(), FOLDERS_SEC_ACT)}
-      ${sbFoot()}`;
-  }
+  // settings: the workspace, then each space (name, look, modules), then what only applies to you
   function sidebarSettings() {
     const s = (id, icon, label) => nav("settings/" + id, icon, label);
     return `<div class="sb-head"><button class="nav back" data-a="back">${ic("chevron-left")}<span class="lbl">Back to app</span></button></div>
       <div class="ws-card"><span class="ws-logo">${D.workspace.initial}</span><div class="meta"><div class="name">${esc(D.workspace.name)}</div><div class="role">Owner</div></div><span class="badge">${D.workspace.plan}</span></div>
-      ${section("adm", "Administration", s("general", "building-2", "General") + s("members", "users", "Members") + s("billing", "credit-card", "Billing and plans") + s("imports", "download", "Imports") + s("exports", "upload", "Exports"))}
-      ${section("prod", "Products", s("wiki", "book-open", "Wiki") + s("ai", "sparkles", "AI"))}
-      ${section("feat", "Features", s("projects", "box", "Projects") + s("initiatives", "lightbulb", "Initiatives"))}
-      ${section("acct", "Account", s("profile", "user-round", "Profile") + s("preferences", "palette", "Preferences"))}
+      ${section("adm", "Workspace", s("general", "building-2", "General") + s("members", "users", "Members") + s("billing", "credit-card", "Billing and plans") + s("imports", "download", "Imports") + s("exports", "upload", "Exports"))}
+      ${section("spc", "Spaces", D.spaces.map(sp => nav("settings/space/" + sp.id, "", sp.name, { lead: spaceTile(sp, 16) })).join("") + `<button class="nav" data-a="space-new">${ic("plus", 16, "var(--text-tertiary)")}<span class="lbl">New space</span></button>`)}
+      ${section("acct", "Account", s("profile", "user-round", "Profile") + s("preferences", "palette", "Preferences") + s("sidebar", "sliders-horizontal", "Sidebar"))}
       ${sbFoot()}`;
+  }
+  // Settings › Sidebar: every page by group, to pin, hide and order
+  function navSettings() {
+    const row = p => { const pin = D.nav.pinned.includes(p.k), hid = D.nav.hidden.includes(p.k), m = p.mod && MODULES.find(x => x.id === p.mod), where = AREAS.find(a => a[0] === p.area)[2];
+      return `<div class="box-row nv-row${hid ? " off" : ""}"><div class="l"><b>${ic(p.icon, 14)} ${p.label}</b><span>${pin ? "From " + where : ""}${pin && m ? " · " : ""}${m ? m.name + " module" + (pageOn(p) ? "" : " · off in this space") : ""}</span></div>
+        <span class="nv-acts"><button class="ib sm" data-a="nav-move:${p.k}|-1" title="Move up">${ic("arrow-up", 14)}</button><button class="ib sm" data-a="nav-move:${p.k}|1" title="Move down">${ic("arrow-down", 14)}</button>
+        <button class="ib sm nv-pin${pin ? " on" : ""}" data-a="nav-pin:${p.k}" title="${pin ? "Unpin from the top" : "Pin to the top"}" aria-pressed="${pin}">${ic(pin ? "pin-off" : "pin", 14)}</button>
+        <button class="switch${hid ? "" : " on"}" data-a="nav-show:${p.k}" role="switch" aria-checked="${!hid}" aria-label="Show ${p.label}"></button></span></div>`; };
+    const pins = pinnedPages(true);
+    return `<h1>Sidebar</h1><p class="desc">Pinned pages sit at the top of every area. The rest stay in their area on the rail. In the sidebar you can also drag a page to a new place, or right-click it.</p>
+      <div class="label-mono set-lbl">Pinned at the top</div><div class="box">${pins.map(row).join("") || `<div class="box-row"><div class="l"><span>Nothing pinned</span></div></div>`}</div>
+      ${AREAS.map(([a, icon, name]) => `<div class="label-mono set-lbl">${ic(icon, 12)} ${name}</div><div class="box">${areaPages(a, true).map(row).join("") || `<div class="box-row"><div class="l"><span>Every page of ${name} is pinned</span></div></div>`}</div>`).join("")}
+      <div style="margin-top:16px;display:flex;justify-content:flex-end"><button class="btn" data-a="nav-reset">${ic("rotate-ccw", 14)}Reset to default</button></div>`;
+  }
+  // Settings › a space: name, icon and colour, its modules, and deleting it
+  function spaceSettings(sp) {
+    const c = FOLDER_COLORS[sp.color || ""] || "", row = (t, d, ctl) => `<div class="box-row"><div class="l"><b>${t}</b><span>${d}</span></div>${ctl}</div>`;
+    const icons = SPACE_ICONS.map(n => `<button class="ib${sp.icon === n ? " on" : ""}" data-a="sp-look:${sp.id}|icon|${n}" title="${n}">${ic(n, 16, c)}</button>`).join("");
+    const colors = Object.keys(FOLDER_COLORS).map(k => `<button class="fd-color${(sp.color || "") === k ? " on" : ""}" data-a="sp-look:${sp.id}|color|${k}" title="${k || "Default"}" style="background:${FOLDER_COLORS[k] || "var(--text-secondary)"}"></button>`).join("");
+    return `<h1 class="set-sp-title">${spaceTile(sp, 28)}<span>${esc(sp.name)}</span></h1><p class="desc">One space per area of your life, with its own folders and modules. Start shows what is due in every space.</p>
+      <div class="box">${row("Name", "Shown in the switcher and on Start.", `<input class="input" id="sp-name" data-sp="${sp.id}" value="${esc(sp.name)}" autocomplete="off">`)}
+        <div class="box-row set-stack"><div class="l"><b>Icon</b></div><div class="fd-icons">${icons}</div></div>
+        <div class="box-row"><div class="l"><b>Colour</b></div><div class="fd-colors">${colors}</div></div></div>
+      <div class="label-mono set-lbl">Modules</div><div class="box">${modRows(sp.mods, "spmod:" + sp.id + "|")}</div>
+      <p class="sd-note">A module you switch off disappears from this space. Nothing is deleted: its elements come back when you switch it on again.</p>
+      ${D.spaces.length > 1 ? `<div class="label-mono set-lbl">Delete</div><div class="box">${row("Delete this space", "Its folders and elements move to another space.", `<button class="btn sm danger-btn" data-a="space-del:${sp.id}">${ic("trash-2", 13)}Delete space</button>`)}</div>` : ""}`;
   }
 
   /* ---------- shared content pieces ---------- */
   function header(title, opts = {}) {
-    return `<div class="ph">${S.collapsed ? `<button class="ib" data-a="collapse" title="Show sidebar">${ic("panel-left")}</button>` : ""}${opts.lead || ""}<span class="title">${title}</span>${opts.count != null ? `<span class="mono" style="color:var(--text-tertiary)">${opts.count}</span>` : ""}${opts.mid || ""}<span class="spacer"></span>${opts.actions || ""}</div>`;
+    // Start and its Inbox, Calendar and ToDos have no sidebar: those three lead back to Start instead
+    const bare = !S.space && /^(start|pin)$/.test(S.route.split("/")[0]), back = bare && S.route !== "start" ? `<button class="ph-back" data-a="go:start">${ic("house", 14)}Start</button><span class="crumb-sep">›</span>` : "";
+    return `<div class="ph">${S.collapsed && !bare ? `<button class="ib" data-a="collapse" title="Show sidebar">${ic("panel-left")}</button>` : ""}${back}${opts.lead || ""}<span class="title">${title}</span>${opts.mid || ""}<span class="spacer"></span>${opts.actions || ""}</div>`;
   }
   function emptyState(icon, title, text, acts = "") {
     return `<div class="empty">${ic(icon, 44)}<h3>${title}</h3><p>${text}</p>${acts ? `<div class="acts">${acts}</div>` : ""}</div>`;
@@ -317,8 +398,8 @@
   const ago = u => !u ? "–" : u === "now" ? "just now" : u + " ago";
   // short, type-specific detail shown next to an element in tables
   function itemDetail(t, x) {
-    if (t === "todo") { if (x.done) return "Done"; if (!x.due) return "No date"; const dd = dayDiff(x.due); return `<span style="${dd < 0 ? "color:var(--danger)" : ""}">${x.due}</span>`; }
-    if (t === "goal") return esc((D.hzPages.length > 1 ? hzPage(x.page).name + " · " : "") + hzCol(x).name + (x.target ? " · " + goalWhen(x) : ""));
+    if (t === "todo") { if (x.done || !x.due) return ""; const dd = dayDiff(x.due); return `<span style="${dd < 0 ? "color:var(--danger)" : ""}">${x.due}</span>`; }
+    if (t === "goal") return x.target ? esc(goalWhen(x)) : x.conf !== "idea" ? goalSt(x)[1] : "";
     if (t === "event") return fmtShort(x.date) + (x.endDate ? " – " + fmtShort(x.endDate) : "");
     if (t === "deck") return x.cards.length + " cards";
     if (t === "canvas") return x.items.length + " items";
@@ -329,10 +410,9 @@
   // secondary column: what matters most for each type
   function itemMeta(t, x) {
     if (t === "todo") { const p = prio(x.prio); return p.id ? `<span style="display:inline-flex;align-items:center;gap:5px">${ic(p.icon, 12, p.color)}${p.name}</span>` : ""; }
-    if (t === "goal") return { on: "On track", risk: "At risk", idea: "Idea" }[x.conf] || "";
+    if (t === "goal") { const p = goalPct(x); return [x.conf !== "idea" ? goalSt(x)[1] : "", p != null ? p + "%" : ""].filter(Boolean).join(" · "); }
     if (t === "event") return (x.allDay ? "All day" : fmtT(x.start) + " – " + fmtT(x.end)) + (x.rrule ? " · repeats" : "");
     if (t === "note") return esc((x.labels || []).join(", "));
-    if (t === "hzpage") { const n = x.cols.reduce((s, c) => s + hzEntries(x.id, c.id).length, 0); return n + (n === 1 ? " card" : " cards"); }
     if (t === "deck") { const n = x.cards.filter(c => !c.known).length; return n ? n + " to learn" : "Mastered"; }
     if (t === "file") return esc(x.owner || "");
     return TYPES[t].label;
@@ -341,8 +421,8 @@
   const itemLead = (t, x) => t === "todo" ? `<button class="todo-ck${x.done ? " on" : ""}" data-a="todo:${x.id}" title="${x.done ? "Mark as open" : "Mark as done"}">${x.done ? ic("check", 11) : ""}</button>` : ic(TYPES[t].icon(x), 16, "var(--text-secondary)");
   function itemRow({ t, x }, opts = {}) {
     const T = TYPES[t], lead = itemLead(t, x);
-    return `<div class="coll-row c-item${t === "todo" && x.done ? " is-done" : ""}" data-a="open:${t}|${x.id}" data-drag="${t}:${x.id}" draggable="true">
-      <span class="coll-name">${lead}<span>${esc(T.name(x))}</span>${x.starred ? ic("star", 12, "var(--warning)") : ""}</span>
+    return `<div class="coll-row c-item${t === "todo" && x.done ? " is-done" : ""}${t === "todo" ? selRow(x.id) : ""}" data-a="open:${t}|${x.id}" data-drag="${t}:${x.id}" draggable="true">
+      <span class="coll-name">${lead}<span>${esc(T.name(x))}</span>${x.starred ? ic("star", 12, "var(--hl)") : ""}</span>
       <span class="mono" style="color:var(--text-tertiary)">${opts.folderCol ? esc(folderName(x.folder) || "No folder") : itemMeta(t, x)}</span>
       <span class="mono" style="color:var(--text-tertiary)">${itemDetail(t, x)}</span>
       <button class="ib sm" data-a="imenu:${t}|${x.id}" title="More">${ic("ellipsis", 14)}</button></div>`;
@@ -350,22 +430,11 @@
   const folderField = (fid, act) => { const f = folder(fid); return `<span class="chip${f ? "" : " is-empty"}" data-a="${act}" title="Folder">${f ? folderIcon(f, 13) : ic("folder-plus", 13)}${f ? esc(f.name) : "No folder"}</span>`; };
   const folderChip = (t, x) => { const f = folder(x.folder); return `<span class="chip${f ? "" : " is-empty"}" data-a="move:${t}|${x.id}" title="Move to folder">${f ? folderIcon(f, 13) : ic("folder-plus", 13)}${f ? esc(f.name) : "No folder"}</span>`; };
   // rows grouped by type (in registry order), each group with a small label
-  const itemGroups = (items, opts) => TYPE_KEYS.map(t => { const list = items.filter(i => i.t === t); return list.length ? `<div class="coll-sub label-mono">${TYPES[t].plural}<span>${list.length}</span></div>` + list.map(i => itemRow(i, opts)).join("") : ""; }).join("");
+  const itemGroups = (items, opts) => TYPE_KEYS.map(t => { const list = items.filter(i => i.t === t); return list.length ? `<div class="coll-sub label-mono">${TYPES[t].plural}</div>` + list.map(i => itemRow(i, opts)).join("") : ""; }).join("");
 
   // what an entry is about: its note, otherwise its ToDo or deck
   const tmWhat = e => e.note || (e.todo && (todo(e.todo) || {}).text) || (e.deck && (D.decks.find(k => k.id === e.deck) || {}).name) || "Tracked time";
-  // tracked time in a folder, newest first
-  const tmRows = fid => D.timeLog.filter(e => logFolder(e) === fid).sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0).map(e => ({ id: e.id, name: tmWhat(e), min: e.min, when: fmtShort(e.date), act: "tm-open:" + e.id }));
   const tmDur = m => m < 60 ? m + " min" : Math.floor(m / 60) + "h" + (m % 60 ? " " + m % 60 + " min" : "");
-  const tmTotal = rows => tmDur(rows.reduce((s, r) => s + r.min, 0));
-  const tmMenuBtn = r => r.id ? `<button class="ib sm" data-a="tm-menu:${r.id}" title="More">${ic("ellipsis", 14)}</button>` : "";
-  const tmList = rows => rows.length ? `<div class="coll-sub label-mono">Tracked time<span>${tmTotal(rows)}</span></div>` + rows.map(r => `<div class="coll-row c-item" data-a="${r.act}"><span class="coll-name">${ic("timer", 16, "var(--text-secondary)")}<span>${esc(r.name)}</span></span><span class="mono" style="color:var(--text-tertiary)">${tmDur(r.min)}</span><span class="mono" style="color:var(--text-tertiary)">${r.when}</span>${tmMenuBtn(r) || "<span></span>"}</div>`).join("") : "";
-  const tmBox = rows => rows.length ? `<section class="ibx-card"><div class="ibx-card-h"><h2 class="ibx-h2">Tracked time</h2><span class="mono" style="margin-left:auto;color:var(--text-tertiary)">${tmTotal(rows)}</span></div><div>${rows.map(r => `<div class="ibx-row" data-a="${r.act}">${ic("timer", 16, "var(--text-secondary)")}<span class="ibx-txt"><span class="ibx-t">${esc(r.name)}</span><span class="ibx-s">${tmDur(r.min)} · ${r.when}</span></span>${r.id ? `<span class="ibx-tools">${tmMenuBtn(r)}</span>` : ""}</div>`).join("")}</div></section>` : "";
-  // the same elements as boxes, one per type, in the style of the inbox cards
-  const itemBoxes = (items, extra = "") => `<div class="ibx-grid">${TYPE_KEYS.map(t => { const list = items.filter(i => i.t === t), T = TYPES[t]; if (!list.length) return "";
-    return `<section class="ibx-card"><div class="ibx-card-h"><h2 class="ibx-h2">${T.plural}</h2><span class="mono" style="margin-left:auto;color:var(--text-tertiary)">${list.length}</span></div>
-      <div>${list.map(({ x }) => { const sub = [itemMeta(t, x), itemDetail(t, x)].filter(s => s && s !== T.label && s !== "–").join(" · ");
-        return `<div class="ibx-row${t === "todo" && x.done ? " is-done" : ""}" data-a="open:${t}|${x.id}" data-drag="${t}:${x.id}" draggable="true">${itemLead(t, x)}<span class="ibx-txt"><span class="ibx-t">${esc(T.name(x))}</span>${sub ? `<span class="ibx-s">${sub}</span>` : ""}</span>${x.starred ? ic("star", 12, "var(--warning)") : ""}<span class="ibx-tools"><button class="ib sm" data-a="imenu:${t}|${x.id}" title="More">${ic("ellipsis", 14)}</button></span></div>`; }).join("")}</div></section>`; }).join("")}${extra}</div>`;
 
   /* ---------- views ---------- */
   const stat = (v, k, icon) => `<div class="stat"><div style="display:flex;justify-content:space-between;align-items:center"><span class="v">${v}</span>${ic(icon, 16, "var(--text-tertiary)")}</div><div class="k">${k}</div></div>`;
@@ -395,88 +464,46 @@
     const sw = t.running ? `<button class="tgt-sw" data-a="cd-toggle:${f.id}" title="${t.live ? "Hide the live countdown" : "Show the live countdown"}" aria-pressed="${t.live}">${ic(t.live ? "timer" : "timer-off", 13)}</button>` : "";
     return `<div class="stat" data-cd="${f.id}" data-live="${t.live ? 1 : 0}" title="${tip} · ${fmtShort(iso(p.date))} ${p.date.getFullYear()}${f.project.time ? ", " + fmtT(inputToMin(f.project.time)) : ""}"><div style="display:flex;justify-content:space-between;align-items:center"><span class="v">${t.v}</span>${ring}</div><div class="k tgt-k"><span class="tgt-t">${t.k}</span>${sw}</div></div>`;
   }
-  // folder page: path, settings, subfolders, then Plan and Content as two separate areas
+  // folder page: a head (for a project its target and progress), then its subfolders and three groups — tasks and events,
+  // documents, files — each with a "+" at the end; "New" is the one action, everything else sits in "…"
+  const FD_GROUPS = [["plan", "Tasks and events", t => TYPES[t].fam === "plan"], ["docs", "Documents", t => TYPES[t].fam === "content" && t !== "file"], ["files", "Files", t => t === "file"]];
   function viewFolder(id) {
     const f = folder(id);
     if (!f) return header("Folder") + emptyState("folder-x", "Folder not found", "It may have been deleted.", `<button class="btn" data-a="go:files/folders">All folders</button>`);
-    const path = fpath(id), kb = kbState(f), sub = kids(id);
+    const path = fpath(id), sub = kids(id), items = itemsIn(id);
     const crumb = path.map((p, n) => n < path.length - 1 ? `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="openfolder:${p.id}">${esc(p.name)}</span> <span class="crumb-sep">›</span> ` : esc(p.name)).join("");
-    // Elements: everything made in the app (notes, canvases, stickies, decks, pages, chats); Content: external files only
-    const plan = itemsIn(id, famTypes("plan")), cont = itemsIn(id, famTypes("content")), elems = cont.filter(i => i.t !== "file"), rest = cont.filter(i => i.t === "file");
-    const badges = (kb.on ? `<span class="chip" data-a="fsettings:${id}" title="${kb.from && kb.from !== f ? "Inherited from " + esc(kb.from.name) : "Knowledge Base"}">${ic("library-big", 12)}Knowledge Base${kb.from && kb.from !== f ? `<span style="color:var(--text-tertiary)">· inherited</span>` : ""}</span>` : "")
-      + (f.project ? `<span class="chip" data-a="fsettings:${id}">${ic("folder-kanban", 12)}Project</span>` : "");
+    const actions = `<button class="ib" data-a="fmenu:${id}" title="More">${ic("ellipsis")}</button><button class="btn sm primary" data-a="qc:${id}">${ic("plus", 13)}New</button>`;
+    // the timeline of the folder and its subfolders, opened from "…"
+    if (S.ftab === "timeline" && modOn(f.space, "projects")) return header(crumb, { lead: folderIcon(f), actions: `<button class="btn sm" data-a="ftab:list">${ic("list", 13)}List</button>` + actions })
+      + `<div class="scroll"><div class="coll"><div class="fd-area fd-tl">${tlToolbar(false)}<div class="fd-tl-scroll" data-keepx="f-${id}">${tlChart(subtreeIds(id), x => !!(x && x.id === id), { base: id })}</div></div></div></div>`;
     let proj = "";
-    if (f.project) {
-      const ts = deepItems(id, ["todo"]).map(i => i.x);
-      proj = `<div class="stats fd-stats">${stat(projProgress(f) + "%", "Progress", "chart-no-axes-column")}${stat(ts.filter(t => !t.done).length, "Open ToDos", "circle")}${targetTile(f)}${stat(ts.filter(t => t.done).length, "Done ToDos", "circle-check")}</div>
-        <div class="bar fd-bar"><span style="width:${projProgress(f)}%"></span></div>`;
+    if (f.project && modOn(f.space, "projects")) {
+      const t = tgtView(f), pct = projProgress(f), over = t && t.p.left < 0, n = t ? Math.abs(t.p.left) : 0;
+      const when = !t ? "No target date" : t.p.left === 0 ? "Target today" : `${fmtShort(iso(t.p.date))} · ${n} ${n === 1 ? "day" : "days"} ${over ? "over" : "left"}`;
+      proj = `<button class="fd-proj" data-a="fsettings:${id}" title="Project settings">${ic("target", 14, over ? "var(--danger)" : "var(--text-tertiary)")}<span${over ? ' style="color:var(--danger)"' : ""}>${when}</span><span class="fd-prog"><span class="bar"><span style="width:${pct}%"></span></span>${pct}%</span></button>`;
     }
-    const subRows = sub.map(k => { const p = deepItems(k.id, famTypes("plan")).length, c = deepItems(k.id, famTypes("content")).length;
-      return `<div class="coll-row c-item" data-a="openfolder:${k.id}" data-drag="folder:${k.id}" data-drop="${k.id}" draggable="true">
-        <span class="coll-name">${folderIcon(k)}<span>${esc(k.name)}</span>${kbState(k).on ? ic("library-big", 12, "var(--text-tertiary)") : ""}</span>
-        <span class="mono" style="color:var(--text-tertiary)">${p} plan</span><span class="mono" style="color:var(--text-tertiary)">${c} content</span>
-        <button class="ib sm" data-a="fmenu:${k.id}" title="More">${ic("ellipsis", 14)}</button></div>`; }).join("");
-    // tabs: Plan (default) · Elements · Content · Folders · Timeline — one area at a time; the timeline covers the folder and its subfolders
-    const tab = ["plan", "elements", "content", "folders", "timeline"].includes(S.ftab) ? S.ftab : "plan", tree = subtreeIds(id);
-    const tabBtn = (k, label, n) => `<button class="tab${tab === k ? " active" : ""}" data-a="ftab:${k}" role="tab" aria-selected="${tab === k}">${label}<span class="mono">${n}</span></button>`;
-    const empty = (icon, hint) => `<div class="box ibx-empty fd-empty">${ic(icon, 16, "var(--text-tertiary)")}${hint}</div>`;
-    const tracked = tmRows(id), shown = (items, tm = []) => S.elemView === "boxes" ? itemBoxes(items, tmBox(tm)) : `<div class="coll-table fd-area">${itemGroups(items)}${tmList(tm)}</div>`;
-    const panel = tab === "folders" ? (sub.length ? `<div class="coll-table fd-area">${subRows}</div>` : empty("folder-plus", "No subfolders yet."))
-      : tab === "timeline" ? `<div class="fd-area fd-tl">${tlToolbar(false)}<div class="fd-tl-scroll" data-keepx="f-${id}">${tlChart(tree, f => !!(f && f.id === id), { base: id })}</div></div>`
-      : tab === "elements" ? (elems.length ? shown(elems) : empty("notebook-pen", "No notes, canvases, stickies, decks or horizon pages in this folder yet."))
-      : tab === "content" ? (rest.length ? shown(rest) : empty("file", "No files in this folder yet. Upload PDFs, presentations, Word documents or images."))
-      : (plan.length || tracked.length ? shown(plan, tracked) : empty("calendar-check", "No ToDos, events, goals or tracked time in this folder yet."));
-    const add = tab === "folders" ? `<button class="btn sm" data-a="newfolder:${id}">${ic("folder-plus", 13)}New folder</button>`
-      : tab === "timeline" ? `<button class="btn sm" data-a="tl-add:${id}">${ic("plus", 13)}Add</button>`
-      : tab === "content" ? `<button class="btn sm" data-a="upload">${ic("upload", 13)}Upload</button>`
-      : `<button class="btn sm" data-a="qcfam:${tab}|${id}">${ic("plus", 13)}Add</button>`;
-    return header(crumb, { lead: folderIcon(f), actions: `<button class="ib" data-a="fsettings:${id}" title="Folder settings">${ic("settings-2")}</button><button class="ib" data-a="fmenu:${id}" title="More">${ic("ellipsis")}</button>` }) +
-      `<div class="scroll"><div class="coll">
-        <div class="coll-head"><span class="coll-icon">${folderIcon(f, 24)}</span><h1>${esc(f.name)}</h1>${badges}<span class="spacer"></span>
-          <button class="btn" data-a="fsettings:${id}">${ic("settings-2", 14)}Settings</button>
-          <button class="btn primary" data-a="qc:${id}">${ic("plus", 14)}New</button></div>
-        <p class="coll-desc">${f.desc ? esc(f.desc) + " · " : ""}${sub.length} ${sub.length === 1 ? "subfolder" : "subfolders"} · ${plan.length + cont.length} ${plan.length + cont.length === 1 ? "element" : "elements"} here · ${deepItems(id).length} in total</p>
-        ${proj}
-        <div class="fd-tabbar" role="tablist">${tabBtn("plan", "Plan", plan.length + tracked.length)}${tabBtn("elements", "Elements", elems.length)}${tabBtn("content", "Content", rest.length)}${tabBtn("folders", "Folders", sub.length)}${tabBtn("timeline", "Timeline", tlCount(tree))}<span class="spacer"></span>${["plan", "elements", "content"].includes(tab) ? `<div class="seg fd-view" role="group" aria-label="View">${[["list", "list", "List view"], ["boxes", "layout-grid", "Box view"]].map(([k, icon, label]) => `<button class="${(S.elemView === "boxes" ? "boxes" : "list") === k ? "on" : ""}" data-a="elem-view:${k}" title="${label}" aria-label="${label}" aria-pressed="${(S.elemView === "boxes" ? "boxes" : "list") === k}">${ic(icon, 14)}</button>`).join("")}</div>` : ""}${add}</div>
-        ${panel}
+    const order = (a, b) => TYPE_KEYS.indexOf(a.t) - TYPE_KEYS.indexOf(b.t) || (a.t === "todo" ? (a.x.done ? 1 : 0) - (b.x.done ? 1 : 0) : 0);
+    const add = k => `<button class="fd-add" data-a="qcfam:${{ plan: "plan", docs: "elements", files: "content" }[k]}|${id}">${ic("plus", 14)}${{ plan: "Add a task or event", docs: "Add a document", files: "Upload a file" }[k]}</button>`;
+    const sec = (label, rows, more = "") => `<section class="fd-sec"><div class="fd-sec-h label-mono">${label}</div><div class="coll-table fd-area">${rows}${more}</div></section>`;
+    const subRows = sub.map(k => `<div class="coll-row c-item" data-a="openfolder:${k.id}" data-drag="folder:${k.id}" data-drop="${k.id}" draggable="true">
+        <span class="coll-name">${folderIcon(k)}<span>${esc(k.name)}</span></span><span></span><span class="mono" style="color:var(--text-tertiary)">${k.project && modOn(k.space, "projects") ? projProgress(k) + "%" : ""}</span>
+        <button class="ib sm" data-a="fmenu:${k.id}" title="More">${ic("ellipsis", 14)}</button></div>`).join("");
+    const groups = FD_GROUPS.map(([k, label, is]) => { const list = items.filter(i => is(i.t)).sort(order); return list.length ? sec(label, list.map(i => itemRow(i)).join(""), add(k)) : ""; }).join("");
+    const body = sub.length || items.length ? (sub.length ? sec("Folders", subRows) : "") + groups
+      : `<div class="fd-none">${ic("folder-open", 20, "var(--text-tertiary)")}<span>This folder is empty.</span><button class="btn sm" data-a="qc:${id}">${ic("plus", 13)}New</button></div>`;
+    return header(crumb, { lead: folderIcon(f), actions }) + `<div class="scroll"><div class="coll fd">
+        <div class="coll-head"><span class="coll-icon">${folderIcon(f, 24)}</span><h1>${esc(f.name)}</h1></div>
+        ${f.desc ? `<p class="coll-desc">${esc(f.desc)}</p>` : ""}${proj}${body}
       </div></div>`;
   }
-  // Inbox: a column of widgets the viewer picks, orders and sizes (Customize dialog); layout is kept per browser
-  const IB_ICONS = { reminder: "bell", study: "gallery-vertical-end", time: "timer", done: "circle-check", system: "sparkles" };
-  const dueLabel = dd => dd < 0 ? `${-dd}d overdue` : dd === 0 ? "Today" : dd === 1 ? "Tomorrow" : `In ${dd}d`;
-  // id: [label, description, icon, default width, shown by default]; fixed widgets always span the full width
-  const IBX_W = {
-    greeting: ["Greeting", "Date, greeting and the one-line status.", "hand", "full", true],
-    summary: ["Summary tiles", "Unread, overdue, due today and this week as big numbers.", "layout-grid", "full", true],
-    now: ["Happening now", "Events running at this moment.", "radio", "half", true],
-    ended: ["Ended", "ToDos from the calendar whose time is over: mark them done or give them a new time.", "history", "half", true],
-    todos: ["My ToDos", "Open ToDos in tabs: today, upcoming, no date.", "list-checks", "half", true],
-    notes: ["Notifications", "Reminders and updates, new ones first.", "bell", "half", true],
-    projects: ["Projects", "Progress, open and done ToDos and target per project.", "folder-kanban", "full", true],
-    days: ["Next 14 days", "How many ToDos are due on each of the next 14 days.", "calendar-days", "half", true],
-    time: ["Time this week", "Hours logged per day this week.", "timer", "half", true],
-    learn: ["Learning", "Flashcards mastered and study time.", "gallery-vertical-end", "half", true],
-  };
-  const IBX_FIXED = ["greeting"];
-  const ibxDefault = () => Object.entries(IBX_W).map(([id, w]) => ({ id, on: w[4], size: w[3] }));
-  // saved layout first (unknown ids dropped), widgets added later join at their default position
-  const ibxLoad = () => {
-    const saved = (store.get("ibxLayout", []) || []).filter(w => IBX_W[w.id]), out = saved.slice();
-    ibxDefault().forEach((d, i) => { if (!saved.some(w => w.id === d.id)) out.splice(Math.min(i, out.length), 0, d); });
-    return out;
-  };
+  /* Inbox: three boxes — the last and next days as a timeline, what's coming up as a list, and what's overdue — under one filter */
+  const IBX_DAYS = 14, IBX_TL = 7, IBX_BACK = 7; // days in the upcoming list · days on the timeline · how far back a past event still waits for "done"
 
   /* now and ended: what runs at this moment, and what is over and still needs "done" or a new time */
   const absMin = (date, min) => isoDiff(TODAY_ISO, date) * 1440 + min; // minutes from today 00:00
   const occSpan = o => o.ev.allDay ? [absMin(o.date, 0), absMin(o.end, 1440)] : [absMin(o.date, o.ev.start || 0), absMin(o.end, o.ev.end || 0)];
   const spanText = m => m < 60 ? m + " min" : m < 1440 ? Math.round(m / 60) + "h" : Math.round(m / 1440) + "d";
   const evWhen = o => o.ev.allDay ? (o.end === o.date ? "All day" : fmtShort(o.date) + " – " + fmtShort(o.end)) : fmtT(o.ev.start) + " – " + fmtT(o.ev.end);
-  function nowItems() {
-    const now = nowMin(), occs = calOccs(TODAY_ISO, TODAY_ISO).filter(o => o.ev.rsvp !== "no").map(o => ({ o, s: occSpan(o) }));
-    const live = occs.filter(({ s }) => s[0] <= now && now < s[1]).sort((a, b) => a.o.ev.allDay - b.o.ev.allDay || a.s[0] - b.s[0]);
-    const next = occs.filter(({ o, s }) => !o.ev.allDay && s[0] > now).sort((a, b) => a.s[0] - b.s[0])[0];
-    return { live, next };
-  }
   // only open ToDos from the calendar, one row each: a planned one once its last time block is over (one planned again
   // for later waits), an unplanned one the day after its due date; events and focus time never ask for a review
   function endedItems() {
@@ -501,7 +528,7 @@
   function revDone(ref) {
     const r = revFind(ref); if (!r) return;
     const snap = revSnap();
-    r.x.done = true;
+    if (r.k === "event") r.x.doneOn = (r.x.doneOn || []).concat(r.o.date); else r.x.done = true;
     render(); undoToast(`${r.name} marked done`, snap);
   }
   // "Not done": the ToDo gets a new date, a planned one also a new time for its block
@@ -535,158 +562,222 @@
   }
   function openRev(ref) {
     const r = revFind(ref); if (!r) return;
-    if (r.k === "todo") return openTodoDialog({}, r.x.id);
+    if (r.k === "todo") return openPanel("todo", r.x.id);
     if (r.k === "event") return openEditor(r.o.key);
   }
+  // an event occurrence counts as done once its day is in doneOn (one entry per occurrence, so a series stays open)
+  const occDone = o => (o.ev.doneOn || []).includes(o.date);
+  // what's coming up from now on: open ToDos (at their time block, else on their due day), events that aren't over yet
+  // and goals with a target; each { k, x, o?, date, s, e } — s/e in minutes from today 00:00, s null when it covers the day
+  function ibxUpcoming(days) {
+    const now = nowMin(), to = addIso(TODAY_ISO, days - 1), out = [];
+    calOccs(TODAY_ISO, to).forEach(o => {
+      const ev = o.ev; if (ev.rsvp === "no") return;
+      const [s, e] = occSpan(o); if (e <= now) return;
+      const x = ev.todo ? todo(ev.todo) : ev; if (!x || (ev.todo && x.done)) return;
+      out.push({ k: ev.todo ? "todo" : "event", x, o, date: o.date < TODAY_ISO ? TODAY_ISO : o.date, s: ev.allDay || o.end !== o.date ? null : s, e });
+    });
+    D.todos.forEach(t => { const d = !t.done && t.due && !planned(t) && dueIso(t); if (d && d >= TODAY_ISO && d <= to) out.push({ k: "todo", x: t, date: d, s: null }); });
+    D.horizons.forEach(g => {
+      if (!g.target || g.target < TODAY_ISO || g.target > to) return;
+      const s = g.targetTime ? absMin(g.target, inputToMin(g.targetTime)) : null;
+      if (s == null || s >= now) out.push({ k: "goal", x: g, date: g.target, s });
+    });
+    const at = i => i.s == null ? -1 : i.s;
+    return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || at(a) - at(b));
+  }
+  // what's over and not done: open ToDos whose time has passed (see endedItems) and events of the last days not marked done
+  function ibxOverdue() {
+    const now = nowMin(), out = endedItems().map(r => Object.assign(r, { date: r.o ? r.o.date : dueIso(r.x) }));
+    calOccs(addIso(TODAY_ISO, -IBX_BACK), TODAY_ISO).forEach(o => {
+      const ev = o.ev; if (ev.todo || ev.rsvp === "no" || String(ev.id).startsWith("hol-") || occDone(o)) return;
+      const end = occSpan(o)[1]; if (end <= now) out.push({ k: "event", x: ev, o, date: o.date, end, ref: "event|" + o.key });
+    });
+    return out.sort((a, b) => b.end - a.end);
+  }
+  // the inbox filter, kept per browser: which kinds, which folder (with its subfolders; "none" = no folder) and the order of all three boxes
+  const IBX_KINDS = [["todo", "ToDos"], ["event", "Events"], ["goal", "Goals"]];
+  const IBX_ORDERS = [["time", "Time"], ["type", "Type"], ["folder", "Folder"], ["prio", "Priority"]];
+  function ibxFilter() {
+    const f = S.ibxF = S.ibxF || store.get("ibxF", {}) || {};
+    f.types = Object.assign({ todo: true, event: true, goal: true }, f.types);
+    if (!IBX_ORDERS.some(([k]) => k === f.order)) f.order = "time";
+    if (!f.folder || (f.folder !== "none" && !folder(f.folder))) f.folder = "";
+    return f;
+  }
+  const ibxSet = () => { store.set("ibxF", S.ibxF); render(); };
+  const folderOrder = () => { const out = [], walk = list => list.forEach(f => { out.push(f.id); walk(kids(f.id)); }); walk(roots(S.space)); return out; };
+  function ibxFolderMenu(el) {
+    const F = ibxFilter(), pick = id => () => { F.folder = id; ibxSet(); };
+    openMenu(el, [{ icon: "folders", label: "All folders", check: F.folder === "", run: pick("") }, "-",
+      ...folderOrder().map(id => { const f = folder(id); return { lead: `<span style="display:inline-block;flex:none;width:${(fpath(id).length - 1) * 14}px"></span>${folderIcon(f, 15)}`, label: f.name, check: F.folder === id, run: pick(id) }; }),
+      { icon: "folder-x", label: "No folder", check: F.folder === "none", run: pick("none") }]);
+  }
   function viewInbox() {
-    S.ibx = S.ibx || ibxLoad();
-    const hr = new Date().getHours(), greet = hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
-    const open = D.inbox.filter(m => !m.done), cleared = D.inbox.length - open.length, unread = unreadCount();
-    const mono = s => `<span class="mono ibx-m">${s}</span>`;
-    const MAX = S.ibxRows; // rows per list before "Show all"
-    // open ToDos by due date; undated ones have their own tab
-    const openT = D.todos.filter(t => !t.done).map(t => ({ t, dd: t.due ? dayDiff(t.due) : null }));
-    const byDue = f => openT.filter(f).sort((a, b) => a.dd - b.dd);
-    const over = byDue(x => x.dd !== null && x.dd < 0), today = byDue(x => x.dd === 0), upcoming = byDue(x => x.dd > 0), undated = openT.filter(x => x.dd === null);
-    const week = upcoming.filter(x => x.dd <= 7);
+    const F = ibxFilter(), now = nowMin();
+    const inFolder = F.folder === "" ? () => true : F.folder === "none" ? x => !x.folder : (ids => x => ids.has(x.folder))(new Set(subtreeIds(F.folder)));
+    const allUp = ibxUpcoming(IBX_DAYS).filter(i => inFolder(i.x)), allOver = ibxOverdue().filter(i => inFolder(i.x));
+    const up = allUp.filter(i => F.types[i.k]), over = allOver.filter(i => F.types[i.k]);
+    const filtered = F.folder !== "" || IBX_KINDS.some(([k]) => !F.types[k]);
+    const KIND = { todo: "ToDo", event: "Event", goal: "Goal" }, KINDS = Object.fromEntries(IBX_KINDS);
+    const kindIcon = i => i.k === "todo" ? "circle" : i.k === "goal" ? "goal" : i.x.type === "focus" ? "headphones" : "calendar";
+    const name = i => i.k === "event" ? evTitle(i.x) : esc(i.k === "todo" ? i.x.text : i.x.title);
+    const open = i => i.k === "goal" ? "open:goal|" + i.x.id : i.k === "todo" ? "rev-open:todo|" + i.x.id : "rev-open:event|" + i.o.key;
+    const pr = i => i.k === "todo" && i.x.prio ? prio(i.x.prio) : null;
+    const sub = (i, when) => [i.k === "event" && i.x.type === "focus" ? "Focus time" : KIND[i.k], pr(i) && pr(i).name, when, i.k === "event" && i.x.loc ? esc(i.x.loc) : "", esc(folderName(i.x.folder))].filter(Boolean).join(" · ");
+    const check = i => `<span class="ibx-ck" data-a="rev-done:${i.k}|${i.k === "todo" ? i.x.id : i.o.key}" title="Mark done"></span>`;
+    const live = i => i.s != null && i.s <= now;
+    // the short time of an entry: its start (or "Now"), else what kind of whole-day entry it is
+    const at = i => live(i) ? "Now" : i.s != null ? fmtT(i.k === "goal" ? inputToMin(i.x.targetTime) : i.o.ev.start) : i.k === "todo" ? "Due" : i.k === "goal" ? "Target" : i.o.end !== i.o.date ? "Until " + fmtShort(i.o.end) : "All day";
+    const span = i => live(i) ? `Now · ${spanText(i.e - now)} left` : i.o && i.s != null ? fmtT(i.o.ev.start) + " – " + fmtT(i.o.ev.end) : at(i);
+    const dayName = d => { const n = isoDiff(TODAY_ISO, d); return n === 0 ? "Today" : n === 1 ? "Tomorrow" : fromIso(d).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" }); };
+    const dayShort = d => { const n = isoDiff(TODAY_ISO, d); return n === 0 ? "Today" : n === 1 ? "Tomorrow" : fromIso(d).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }); };
+    const empty = (icon, text) => `<div class="ibx-empty">${ic(icon, 16, "var(--text-tertiary)")}<span>${text}${filtered ? " for this filter" : ""}.</span></div>`;
+    const card = (cls, title, n, acts, body) => `<section class="ibx-card ${cls}"><div class="ibx-card-h"><h2 class="ibx-h2">${title}</h2>${n}<span class="ibx-acts">${acts}</span></div>${body}</section>`;
 
-    // actions stay together on the right, also when the header wraps
-    const card = (title, tabs, actions, body) => `<div class="ibx-card-h"><h2 class="ibx-h2">${title}</h2>${tabs}${actions ? `<span class="ibx-acts">${actions}</span>` : ""}</div>${body}`;
-    const tabs = (act, cur, list) => `<div class="ibx-tabs" role="tablist">${list.map(([k, label, n]) => `<button class="tab${cur === k ? " active" : ""}" data-a="${act}:${k}" role="tab" aria-selected="${cur === k}">${label}${n ? `<span class="mono">${n}</span>` : ""}</button>`).join("")}</div>`;
-    const empty = (icon, text) => `<div class="ibx-empty">${ic(icon, 16, "var(--text-tertiary)")}<span>${text}</span></div>`;
-    const list = (items, render, a, e, max = MAX) => items.length ? `<div class="ibx-list">${items.slice(0, max).map(render).join("")}</div>${items.length > max ? `<button class="ibx-more" data-a="${a}">Show all ${items.length}</button>` : ""}` : e;
-    const link = (a, label) => `<button class="btn sm ghost" data-a="${a}">${label}</button>`;
+    // the order: groups (a label above each) and their rank; Priority puts ToDos with a priority first, everything else below
+    const fo = folderOrder(), fRank = id => id && fo.indexOf(id) >= 0 ? fo.indexOf(id) : 1e9;
+    const G = {
+      time: { key: i => i.date, rank: d => d, icon: () => "", label: d => dayName(d) },
+      type: { key: i => i.k, rank: k => IBX_KINDS.findIndex(([x]) => x === k), icon: k => ic(kindIcon({ k, x: {} }), 13), label: k => KINDS[k] },
+      folder: { key: i => i.x.folder || "", rank: fRank, icon: id => folder(id) ? folderIcon(folder(id), 13) : ic("folder-x", 13), label: id => folder(id) ? esc(folder(id).name) : "No folder" },
+      prio: { key: i => pr(i) ? i.x.prio : 9, rank: p => p, icon: p => p === 9 ? ic("ellipsis", 13) : ic(prio(p).icon, 13, prio(p).color), label: p => p === 9 ? "Everything else" : prio(p).name },
+    }[F.order];
+    const byRank = rank => (a, b) => { const x = rank(a[0]), y = rank(b[0]); return x < y ? -1 : x > y ? 1 : 0; };
+    const groups = (list, key, rank) => { const m = new Map(); list.forEach(i => { const k = key(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); }); return [...m].sort(byRank(rank)); };
+    const grouped = (list, row, flat) => flat ? list.map(row).join("")
+      : groups(list, G.key, G.rank).map(([k, l]) => `<div class="ibx-day label-mono"><span class="ibx-gh">${G.icon(k)}${G.label(k)}</span></div>${l.map(row).join("")}`).join("");
 
-    const W = {}, nw = nowItems(), ended = endedItems();
-    // greeting: the numbers that matter, each one opens the matching tab or card
-    const st = [nw.live.length && [nw.live.length + " happening now", "w:now", ""], ended.length && [ended.length + " to review", "w:ended", ""], over.length && [over.length + " overdue", "t:today", " late"], today.length && [today.length + " due today", "t:today", ""], unread && [unread + " unread", "n:new", ""]].filter(Boolean);
+    // filter bar: kinds (with the Timelines legend), folder, order
+    const glyph = { todo: `<i class="tlv-pt p-todo"></i>`, event: `<i class="tlv-pt p-ev" style="--c:var(--text-secondary)"></i>`, goal: ic("flag", 12, "var(--hl)") };
+    const nOf = k => allUp.filter(i => i.k === k).length + allOver.filter(i => i.k === k).length;
+    const fName = F.folder === "" ? "All folders" : F.folder === "none" ? "No folder" : esc(folderName(F.folder));
+    const bar = `<div class="ibx-bar">
+      <div class="tlv-layers" role="group" aria-label="Show">${IBX_KINDS.map(([k, l]) => `<button class="tlv-ly${F.types[k] ? " on" : ""}" data-a="ibx-type:${k}" aria-pressed="${F.types[k]}">${glyph[k]}${l}</button>`).join("")}</div>
+      <button class="tlv-ly ibx-fsel${F.folder ? " on" : ""}" data-a="ibx-folder" aria-haspopup="menu">${F.folder && F.folder !== "none" ? folderIcon(folder(F.folder), 12) : ic(F.folder ? "folder-x" : "folders", 12)}<span>${fName}</span>${ic("chevron-down", 12)}</button>
+      ${filtered ? `<button class="btn sm ghost" data-a="ibx-reset">Clear</button>` : ""}
+      <span class="spacer"></span><span class="ibx-bar-l">Sort by</span>
+      <div class="seg" role="group" aria-label="Sort by">${IBX_ORDERS.map(([k, l]) => `<button class="${F.order === k ? "on" : ""}" data-a="ibx-order:${k}" aria-pressed="${F.order === k}">${l}</button>`).join("")}</div></div>`;
+
+    // timeline: the Timelines chart over the last and the next days — one lane per folder, or per kind / priority when sorted by that
+    const from = addIso(TODAY_ISO, -IBX_BACK), to = addIso(TODAY_ISO, IBX_DAYS - 1), own = F.order === "type" || F.order === "prio";
+    const laneOf = new Map();
+    [...over, ...up].filter(i => i.date >= from && i.date <= to).forEach(i => {
+      const k = own ? G.key(i) : i.x.folder || null;
+      if (!laneOf.has(k)) laneOf.set(k, { pts: [], spans: [], tags: [], heat: {} });
+      const l = laneOf.get(k);
+      if (i.k === "goal") l.tags.push({ k: "goal", x: i.x, d: i.x.target });
+      else if (i.k === "event" && i.o.end !== i.o.date) l.spans.push({ k: "event", x: i.x, a: i.o.date, b: i.o.end });
+      else l.pts.push({ k: i.k, x: i.x, d: i.k === "event" ? i.o.date : i.date });
+    });
+    const lanes = [...laneOf].sort(byRank(own ? G.rank : fRank)).map(([k, l]) => {
+      const n = l.pts.length + l.spans.length + l.tags.length;
+      if (!own) return Object.assign(l, { fid: k, f: folder(k), n });
+      return Object.assign(l, { fid: null, f: null, n, side: `<div class="tlv-side"><div class="tlv-fn">${G.icon(k)}<span>${G.label(k)}</span></div><div class="tlv-meta">${n} ${n === 1 ? "item" : "items"}</div></div>` });
+    });
+    const chart = lanes.length ? tlChart(null, null, { lanes, from, to, px: 38, corner: { type: "Type", prio: "Priority" }[F.order] || "Folders" }) : "";
+
+    // upcoming: ToDos can be ticked off right here; past the time order each row also says its day
+    const upRow = i => `<div class="ibx-row ibx-up${live(i) ? " live" : ""}${i.k !== "event" ? selRow(i.x.id, i.k) : ""}" data-a="${open(i)}">${i.k === "todo" ? check(i) : `<span class="ibx-kind">${ic(kindIcon(i), 14)}</span>`}
+      <span class="ibx-txt"><span class="ibx-t">${name(i)}</span><span class="ibx-s">${sub(i)}</span></span><span class="ibx-when">${F.order === "time" || live(i) ? span(i) : dayShort(i.date) + " · " + at(i)}</span></div>`;
+    const undated = F.types.todo ? D.todos.filter(t => !t.done && !t.due && !planned(t) && inFolder(t)).length : 0;
+    const upBody = (up.length ? grouped(up, upRow) : empty("calendar-check", `Nothing coming up in the next ${IBX_DAYS} days`))
+      + (undated ? `<button class="ibx-more" data-a="go:pin/todos">${undated} ${undated === 1 ? "ToDo" : "ToDos"} without a date</button>` : "");
+
+    // overdue: tick it off, or (ToDos) give it a new date; in time order the latest first, without labels
+    const ago = r => lateText(r, now), was = wasText;
+    const odRow = r => `<div class="ibx-row ibx-od${r.k === "todo" ? selRow(r.x.id) : ""}" data-a="rev-open:${r.ref}">${check(r)}
+      <span class="ibx-txt"><span class="ibx-t">${name(r)}</span><span class="ibx-s">${sub(r, was(r))}</span></span>
+      <span class="ibx-late">${ago(r)}</span>${r.k === "todo" ? `<button class="ib sm" data-a="rev-later:${r.ref}" title="Not done: pick a new date">${ic("calendar-clock", 14)}</button>` : '<span class="ibx-gap"></span>'}</div>`;
+
     const date = TODAY.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
-    W.greeting = () => `<span class="label-mono">${date}</span><h1 class="ibx-title">${greet}, ${esc(D.me.split(" ")[0])}.</h1>
-      <p class="ibx-status">${st.length ? st.map(([t, a, c]) => `<button class="ibx-st${c}" data-a="ibx-go:${a}">${t}</button>`).join('<span class="ibx-sep">·</span>') : "Nothing urgent. You're on track."}</p>`;
-
-    const sum = (k, n, icon, a, hot) => `<div class="ibx-tile${hot ? " hot" : ""}" data-a="ibx-go:${a}"><div class="ibx-tile-top"><span class="label-mono">${k}</span>${ic(icon, 14, "var(--text-tertiary)")}</div><div class="ibx-num">${n}</div></div>`;
-    W.summary = () => `<div class="ibx-sum">${sum("Unread", unread, "mail", "n:new")}${sum("Overdue", over.length, "circle-alert", "t:today", over.length)}${sum("Due today", today.length, "calendar-check", "t:today")}${sum("This week", week.length, "calendar-range", "t:upcoming")}</div>`;
-
-    // happening now: running events with the time left
-    // these cards are often half width, so the folder goes into the second line instead of a chip
-    const nowMinutes = nowMin(), fo = f => f ? " · " + esc(f.name) : "";
-    const liveRow = ({ o, s }) => {
-      const ev = o.ev, t = ev.todo && todo(ev.todo), left = s[1] - nowMinutes, pct = Math.round((nowMinutes - s[0]) / Math.max(1, s[1] - s[0]) * 100);
-      return `<div class="ibx-row ibx-note" data-a="rev-open:event|${o.key}">${t ? `<span class="ibx-ck" data-a="todo:${t.id}" title="Mark ${esc(t.text)} done"></span>` : `<span class="ibx-ico ibx-live" style="--c:${evColor(ev)}"><i></i></span>`}
-        <span class="ibx-txt"><span class="ibx-t">${evTitle(ev)}</span><span class="ibx-s">${evWhen(o)}${ev.loc ? " · " + esc(ev.loc) : ""}${fo(folder(ev.folder))}</span></span>
-        <span class="ibx-left"><span class="bar"><span style="width:${pct}%"></span></span><span class="ibx-due">${spanText(left)} left</span></span></div>`;
-    };
-    const nextHint = nw.next ? ` Next: <b>${evTitle(nw.next.o.ev)}</b> at ${fmtT(nw.next.o.ev.start)}.` : "";
-    W.now = () => card("Happening now", nw.live.length ? `<span class="ibx-pulse" title="Live"></span>` : "", link("go:pin/calendar", "Calendar"),
-      nw.live.length ? `<div class="ibx-list">${nw.live.map(liveRow).join("")}</div>` : empty("radio", `Nothing is happening right now.${nextHint}`));
-
-    // ended: ToDos whose time is over and that aren't done yet — "Done" ticks one off, "Not done" asks for a new time
-    const endRow = r => {
-      const what = r.o ? `ToDo · planned ${fmtShort(r.o.date)}, ${evWhen(r.o)}` : "ToDo · due " + r.x.due;
-      const ago = r.o ? spanText(Math.max(1, nowMinutes - r.end)) + " ago" : dueLabel(dayDiff(r.x.due));
-      return `<div class="ibx-row ibx-rev" data-a="rev-open:${r.ref}"><span class="ibx-ico">${ic("circle", 14)}</span>
-        <span class="ibx-txt"><span class="ibx-t">${esc(r.x.text)}</span><span class="ibx-s">${what}${fo(folder(r.x.folder))}</span></span>
-        <span class="ibx-due late">${ago}</span>
-        <span class="ibx-rev-acts"><button class="btn sm" data-a="rev-done:${r.ref}" title="It's done">${ic("check", 13)}Done</button><button class="btn sm ghost" data-a="rev-later:${r.ref}" title="Not done: pick a new time">${ic("calendar-clock", 13)}Not done</button></span></div>`;
-    };
-    W.ended = () => card("Ended", ended.length ? `<span class="label-mono ibx-cnt">${ended.length} to review</span>` : "", "",
-      list(ended, endRow, "ibx-all", empty("circle-check", "Nothing to review. Every ToDo whose time is over is done."), S.ibxAll ? Infinity : MAX));
-
-    // ToDos: the circle ticks one off, the rest of the row opens the ToDos page
-    const tt = ["today", "upcoming", "undated"].includes(S.ibxT) ? S.ibxT : "today";
-    const todoRow = ({ t, dd }) => {
-      const pr = prio(t.prio), fo = folder(t.folder);
-      return `<div class="ibx-row" data-a="go:pin/todos"><span class="ibx-ck" data-a="todo:${t.id}" title="Mark done"></span>
-        <span class="ibx-t">${esc(t.text)}</span>${fo ? `<span class="ibx-fo">${esc(fo.name)}</span>` : ""}
-        <span class="ibx-pr" title="${pr.name}">${pr.id ? ic(pr.icon, 13, "var(--text-tertiary)") : ""}</span>
-        <span class="ibx-due${dd !== null && dd < 0 ? " late" : ""}">${dd === null ? "No date" : dueLabel(dd)}</span></div>`;
-    };
-    const tItems = tt === "today" ? [...over, ...today] : tt === "upcoming" ? upcoming : undated;
-    const tEmpty = tt === "today" ? `Nothing due today.${upcoming.length ? ` ${upcoming.length} coming up.` : ""}` : tt === "upcoming" ? "Nothing scheduled." : "Every ToDo has a date.";
-    W.todos = () => card("My ToDos",
-      tabs("ibx-t", tt, [["today", "Today", over.length + today.length], ["upcoming", "Upcoming", upcoming.length], ["undated", "No date", undated.length]]),
-      `<button class="ib sm" data-a="qcfam:plan|" title="New ToDo">${ic("plus", 14)}</button>${link("go:pin/todos", "All")}`,
-      list(tItems, todoRow, "go:pin/todos", empty("circle-check", tEmpty)));
-
-    // notifications: new ones by default; read, clear and open on the row
-    const nt = ["new", "all"].includes(S.ibxN) ? S.ibxN : unread ? "new" : "all";
-    const noteRow = m => {
-      const t = m.todo && todo(m.todo), title = t ? esc(t.text) : esc(m.title || "Deleted ToDo");
-      return `<div class="ibx-row ibx-note${m.unread ? " unread" : ""}" data-a="ib-open:${m.id}"><span class="ibx-ico">${ic(IB_ICONS[m.kind] || "bell", 14)}</span>
-        <span class="ibx-txt"><span class="ibx-t">${title}</span><span class="ibx-s">${esc(m.body)}</span></span>
-        <span class="ibx-tools"><button class="ib sm" data-a="ib-read:${m.id}" title="${m.unread ? "Mark read" : "Mark unread"}">${ic(m.unread ? "mail-open" : "mail", 14)}</button><button class="ib sm" data-a="ib-done:${m.id}" title="Clear">${ic("check", 14)}</button></span>
-        <span class="ibx-time">${m.time}</span>${m.unread ? '<span class="unread-dot"></span>' : '<span class="dot-gap"></span>'}</div>`;
-    };
-    const nItems = nt === "new" ? open.filter(m => m.unread) : open;
-    W.notes = () => card("Notifications",
-      tabs("ibx-n", nt, [["new", "New", unread], ["all", "All", open.length]]),
-      unread ? `<button class="ib sm" data-a="readall" title="Mark all read">${ic("check-check", 14)}</button>` : "",
-      list(nItems, noteRow, "ibx-n:all", empty("sparkles", nt === "new" ? "No new notifications." : "You're all caught up.")) + (cleared ? `<button class="ibx-more" data-a="ib-restore">Restore ${cleared} cleared</button>` : ""));
-
-    // projects: one row each with progress, open and done ToDos and target
-    const projRows = projects().map(p => {
-      const pct = projProgress(p), ts = deepItems(p.id, ["todo"]).map(i => i.x), n = ts.filter(t => !t.done).length;
-      return `<div class="ibx-prow" data-a="openfolder:${p.id}"><span class="ibx-pname">${folderIcon(p, 15)}<span>${esc(p.name)}</span></span>
-        <span class="ibx-pbar"><span class="bar"><span style="width:${pct}%"></span></span>${mono(pct + "%")}</span>
-        <span class="ibx-pc">${n} open</span><span class="ibx-pc">${ts.length - n} done</span>${mono(esc(p.project.target || "–"))}</div>`;
-    }).join("");
-    W.projects = () => card("Projects", "", link("go:plan/timelines", "Timeline"),
-      projRows ? `<div class="ibx-list">${projRows}</div>` : empty("folder-kanban", "No project folders yet. Turn a folder into a project in its settings."));
-
-    // next 14 days: one column per day, a dot per ToDo due (up to 4)
-    const days = Array.from({ length: 14 }, (_, d) => ({ d, n: openT.filter(x => x.dd === d).length, wd: "MTWTFSS"[(TODAY_IDX + d) % 7] }));
-    W.days = () => card("Next 14 days", "", `<span class="label-mono">${days.reduce((s, x) => s + x.n, 0)} due</span>`,
-      `<div class="ibx-pad"><div class="ibx-dots">${days.map(x => `<div class="col${x.d === 0 ? " now" : ""}" title="${x.n} due ${x.d === 0 ? "today" : "in " + x.d + "d"}"><em>${x.n || ""}</em>${[3, 2, 1, 0].map(k => `<i class="${k < x.n ? "on" : ""}"></i>`).join("")}<b>${x.wd}</b></div>`).join("")}</div></div>`);
-
-    // the week: hours per day and flashcard progress
-    const myHours = [0, 1, 2, 3, 4, 5, 6].map(d => tmSum(tmIn(addIso(thisMonday, d), addIso(thisMonday, d))) / 60);
-    const maxH = Math.max(4, ...myHours), totalH = myHours.reduce((a, b) => a + b, 0);
-    W.time = () => card("Time this week", "", link("go:plan/time", "Time sheet"),
-      `<div class="ibx-wk"><div class="ibx-big">${totalH}h<small>${(totalH / Math.max(1, TODAY_IDX + 1)).toFixed(1)}h per day</small></div>
-        <div class="ibx-bars">${myHours.map((h, d) => `<div class="b${d === TODAY_IDX ? " now" : ""}" title="${fmtH(h)}h"><span class="${h ? "" : "zero"}" style="height:${Math.max(6, h / maxH * 100)}%"></span><b>${"MTWTFSS"[d]}</b></div>`).join("")}</div></div>`);
-    const cards = D.decks.flatMap(d => d.cards), known = cards.filter(c => c.known).length, studyMin = D.studyMinutes.reduce((a, b) => a + b, 0);
-    const pctKnown = cards.length ? Math.round(known / cards.length * 100) : 0;
-    W.learn = () => card("Learning", "", link("go:wiki/flashcards", "Study"),
-      `<div class="ibx-wk"><div class="ibx-big">${pctKnown}%<small>mastered</small></div>
-        <div class="ibx-kvs"><span class="bar"><span style="width:${pctKnown}%"></span></span><div class="ibx-kv"><span>Cards known</span>${mono(known + " / " + cards.length)}</div><div class="ibx-kv"><span>Studied this week</span>${mono(studyMin + " min")}</div></div></div>`);
-
-    // greeting and tiles sit on the page, everything else in a card
-    const plain = ["greeting", "summary"];
-    const shown = S.ibx.filter(w => w.on);
-    const body = shown.map(w => `<section class="ibx-w${plain.includes(w.id) ? " plain" : " ibx-card"}${IBX_FIXED.includes(w.id) || w.size === "full" ? " full" : ""}" id="ibx-w-${w.id}">${W[w.id]()}</section>`).join("");
-    return header("Inbox", { lead: ic("inbox", 16, "var(--text-secondary)"), actions: `<button class="btn sm ghost" data-a="ibx-custom">${ic("sliders-horizontal", 13)}Customize</button>` }) + `<div class="scroll"><div class="home ibx">
-      ${shown.length ? `<div class="ibx-grid">${body}</div>` : `<div class="ibx-card">${empty("layout-dashboard", `Your Inbox is empty. <button class="ibx-st" data-a="ibx-custom">Choose what to show</button>`)}</div>`}
+    return header("Inbox", { lead: ic("inbox", 16, "var(--text-secondary)"), actions: `<span class="ibx-date">${date}</span>` }) + `<div class="scroll"><div class="home ibx">
+      ${bar}
+      ${card("ibx-tl-card", "Timeline", `<span class="ibx-n">Last ${IBX_BACK} · next ${IBX_DAYS} days</span>`, modHere("projects") ? `<button class="btn sm ghost" data-a="go:plan/timelines">Roadmap</button>` : "",
+        chart ? `<div class="ibx-tl-scroll" data-keepx="inbox">${chart}</div>` : empty("chart-gantt", "Nothing on the timeline"))}
+      <div class="ibx-cols">
+        ${card("ibx-up-card", "Upcoming", "", `<button class="ib sm" data-a="qcfam:plan|" title="New ToDo, event or goal">${ic("plus", 14)}</button>`, `<div class="ibx-list">${upBody}</div>`)}
+        ${card("ibx-od-card", "Overdue", over.length ? `<span class="ibx-n late">${over.length}</span>` : "", "", over.length ? `<div class="ibx-list">${grouped(over, odRow, F.order === "time")}</div>` : empty("circle-check", "Nothing overdue"))}
+      </div>
     </div></div>`;
   }
-  // Customize dialog: show/hide, order (up/down) and width per widget, plus rows per list
-  function ibxCustomHtml() {
-    const seg = (cur, list, a) => `<div class="ibc-seg">${list.map(([k, label]) => `<button class="tab${cur === k ? " active" : ""}" data-a="${a}${k}">${label}</button>`).join("")}</div>`;
-    const rows = S.ibx.map((w, i) => {
-      const [label, desc, icon] = IBX_W[w.id], last = i === S.ibx.length - 1;
-      return `<div class="ibc-row${w.on ? "" : " off"}">
-        <span class="ibc-move"><button class="ib sm" data-a="ibc-move:${i}|-1" title="Move up"${i ? "" : " disabled"}>${ic("chevron-up", 14)}</button><button class="ib sm" data-a="ibc-move:${i}|1" title="Move down"${last ? " disabled" : ""}>${ic("chevron-down", 14)}</button></span>
-        <span class="ibx-ico">${ic(icon, 14)}</span>
-        <div class="l"><b>${label}</b><span>${desc}</span></div>
-        ${IBX_FIXED.includes(w.id) ? "" : seg(w.size, [["half", "Half"], ["full", "Full"]], `ibc-size:${i}|`)}
-        <button class="switch${w.on ? " on" : ""}" data-a="ibc-on:${i}" role="switch" aria-checked="${w.on}" aria-label="Show ${label}"></button></div>`;
-    }).join("");
-    return `<div class="dialog ibc" role="dialog" aria-modal="true">
-      <div class="dh"><span style="font:var(--type-heading)">Customize Inbox</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
-      <div class="db"><p class="ibc-hint">Pick what the Inbox shows, in which order and how wide. Half-width widgets sit side by side.</p>
-        <div class="ibc-list">${rows}</div>
-        <div class="ibc-row ibc-opt"><div class="l"><b>Rows per list</b><span>How many ToDos and notifications a card shows before “Show all”.</span></div>${seg(S.ibxRows, [[4, "4"], [6, "6"], [10, "10"]], "ibc-rows:")}</div></div>
-      <div class="df"><button class="btn ghost" data-a="ibc-reset">${ic("rotate-ccw", 13)}Reset to default</button><span style="flex:1"></span><button class="btn primary" data-a="close">Done</button></div></div>`;
+  // an overdue entry: how long ago it was, and when it was meant to happen
+  const lateText = (r, now) => { const d = r.o ? isoDiff(r.o.end, TODAY_ISO) : -dayDiff(r.x.due); return d <= 0 ? spanText(Math.max(1, now - r.end)) + " ago" : d === 1 ? "Yesterday" : d + " days ago"; };
+  const wasText = r => r.o ? fmtShort(r.o.date) + (r.o.ev.allDay ? "" : ", " + fmtT(r.o.ev.start)) : "due " + fmtShort(dueIso(r.x));
+  const dueText = t => { const n = dayDiff(t.due); return n === 0 ? "Today" : n === 1 ? "Tomorrow" : n < 7 ? parseDue(t.due).toLocaleDateString("en-GB", { weekday: "short" }) : fmtShort(dueIso(t)); };
+
+  /* ---------- Start: one page over every space — what's overdue, the calendar, open ToDos and goals, then the spaces ---------- */
+  function viewStart() {
+    const now = nowMin(), MAX = 6;
+    const sub = (...bits) => `<span class="ibx-s">${bits.filter(Boolean).map(esc).join(" · ")}</span>`;
+    const row = (act, lead, title, subHtml, right) => `<div class="ibx-row${act.startsWith("rev-open:todo|") ? selRow(act.split("|")[1]) : act.startsWith("open:goal|") ? selRow(act.split("|")[1], "goal") : ""}" data-a="${act}">${lead}<span class="ibx-txt"><span class="ibx-t">${title}</span>${subHtml}</span>${right}</div>`;
+    const ck = (k, id) => `<span class="ibx-ck" data-a="rev-done:${k}|${id}" title="Mark done"></span>`;
+    const dot = c => `<span class="ibx-kind"><i class="st-dot" style="--c:${c}"></i></span>`;
+    const when = text => `<span class="ibx-when">${text}</span>`;
+    const empty = (icon, text) => `<div class="ibx-empty">${ic(icon, 16, "var(--text-tertiary)")}<span>${text}</span></div>`;
+    const list = (rows, more, icon, text, max = MAX) => rows.length ? `<div class="ibx-list">${rows.slice(0, max).join("")}</div>${rows.length > max ? `<button class="ibx-more" data-a="${more}">${rows.length - max} more</button>` : ""}` : empty(icon, text);
+    const num = (n, late) => n ? `<span class="ibx-n${late ? " late" : ""}">${n}</span>` : "";
+    const card = (title, n, acts, body) => `<section class="ibx-card"><div class="ibx-card-h"><h2 class="ibx-h2">${title}</h2>${n}<span class="ibx-acts">${acts}</span></div>${body}</section>`;
+    const open = route => `<button class="btn sm ghost" data-a="go:${route}">Open</button>`;
+
+    // Inbox: what is over and not done yet
+    const over = ibxOverdue().map(r => row("rev-open:" + r.ref, ck(r.k, r.k === "todo" ? r.x.id : r.o.key), r.k === "event" ? evTitle(r.x) : esc(r.x.text),
+      sub(r.k === "todo" ? "ToDo" : "Event", wasText(r), spaceName(r.x)), `<span class="ibx-late">${lateText(r, now)}</span>`));
+    // Calendar: the rest of today, then tomorrow
+    const dayOccs = d => calOccs(d, d).filter(o => o.ev.rsvp !== "no" && (d !== TODAY_ISO || occSpan(o)[1] > now)).sort((a, b) => (isBar(b) - isBar(a)) || (a.ev.start || 0) - (b.ev.start || 0));
+    const occRow = o => { const ev = o.ev, td = ev.todo && todo(ev.todo), hol = String(ev.id).startsWith("hol-");
+      return row(hol ? "go:pin/calendar" : td ? "rev-open:todo|" + td.id : "rev-open:event|" + o.key, dot(evColor(ev)), td ? esc(td.text) : evTitle(ev),
+        sub(td ? "ToDo" : hol ? "Holiday" : ev.type === "focus" ? "Focus time" : "Event", ev.loc, spaceName(td || ev)), when(isBar(o) ? "All day" : fmtT(ev.start))); };
+    const today = dayOccs(TODAY_ISO), tomorrow = dayOccs(addIso(TODAY_ISO, 1));
+    const calDay = (label, occs, max) => occs.length ? `<div class="ibx-day label-mono"><span>${label}</span></div>${occs.slice(0, max).map(occRow).join("")}${occs.length > max ? `<button class="ibx-more" data-a="go:pin/calendar">${occs.length - max} more ${label.toLowerCase()}</button>` : ""}` : "";
+    const cal = calDay("Today", today, 5) + calDay("Tomorrow", tomorrow, 3);
+    // ToDos: open ones from today on — dated first, then by priority; overdue ones wait in the Inbox box
+    const late = t => t.due && dayDiff(t.due) < 0, at = t => t.due ? dayDiff(t.due) : 1e5;
+    const todos = D.todos.filter(t => !t.done && !late(t)).sort((a, b) => at(a) - at(b) || (a.prio || 9) - (b.prio || 9))
+      .map(t => row("rev-open:todo|" + t.id, ck("todo", t.id), esc(t.text), sub(t.prio ? prio(t.prio).name : "", folderName(t.folder), spaceName(t)), when(t.due ? dueText(t) : planned(t) ? "Planned" : "")));
+    // Goals: the next target date first; each says where it sits on its board
+    const CONF = Object.fromEntries(GOAL_ST), place = g => { const p = goalPlace(g); return p && p.c ? p.c.name : ""; };
+    const goals = D.horizons.slice().sort((a, b) => !a.target - !b.target || (a.target || "").localeCompare(b.target || ""))
+      .map(g => row("open:goal|" + g.id, dot(GOAL_C[g.conf] || GOAL_C.idea), esc(g.title), sub(place(g), g.conf !== "idea" ? CONF[g.conf] : "", spaceName(g)), when(g.target ? fmtShort(g.target) : "")));
+
+    // This week, Monday to Sunday: what got done, the time tracked and what was studied (each only with its module somewhere)
+    const sun = addIso(thisMonday, 6), lastMon = addIso(thisMonday, -7);
+    const wkSec = (title, big, subText, body = "") => `<div class="wk-sec"><div class="wk-h label-mono">${title}</div><div class="wk-big">${big}</div><div class="ibx-s">${subText}</div>${body}</div>`;
+    const doneWk = D.todos.filter(t => t.done && t.doneAt && t.doneAt >= thisMonday && t.doneAt <= sun).length, openN = D.todos.filter(t => !t.done).length;
+    let week = wkSec("Done", `${doneWk} ${doneWk === 1 ? "ToDo" : "ToDos"}`, `${openN} still open`);
+    if (modHere("time")) {
+      const log = tmIn(thisMonday, sun), mins = tmSum(log), last = tmSum(tmIn(lastMon, addIso(lastMon, 6)));
+      const days = WEEKDAYS.map((w, n) => tmSum(log.filter(e => e.date === addIso(thisMonday, n)))), peak = Math.max(1, ...days);
+      const byTop = new Map(); log.forEach(e => { const top = fpath(logFolder(e))[0], k = top ? top.id : ""; byTop.set(k, (byTop.get(k) || 0) + e.min); });
+      const tops = [...byTop].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, m]) => `<div class="wk-li"><span>${k ? folderIcon(folder(k), 13) + esc(folder(k).name) : ic("folder", 13, "var(--text-tertiary)") + "No folder"}</span><span>${tmDur(m)}</span></div>`).join("");
+      const bars = `<div class="wk-mini" aria-hidden="true">${days.map((m, n) => `<span class="wk-mc${n === TODAY_IDX ? " today" : ""}" title="${WEEKDAYS[n]}: ${m ? tmDur(m) : "nothing"}"><span class="wk-mt"><span style="height:${m / peak * 100}%"></span></span>${WEEKDAYS[n][0]}</span>`).join("")}</div>`;
+      week += wkSec("Tracked", mins ? tmDur(mins) : "Nothing yet", last ? "Last week " + tmDur(last) : "Nothing last week", bars + tops);
+    }
+    if (modHere("learn")) {
+      const ses = D.decks.flatMap(k => k.sessions.filter(x => x.date >= thisMonday && x.date <= sun)), seen = ses.reduce((s, x) => s + x.total, 0), good = ses.reduce((s, x) => s + x.good, 0);
+      const due = D.decks.filter(k => k.sr && k.sr.on && k.sr.next <= TODAY_ISO);
+      week += wkSec("Studied", `${seen} ${seen === 1 ? "card" : "cards"}`, ses.length ? `${ses.length} ${ses.length === 1 ? "session" : "sessions"} · ${seen ? Math.round(good / seen * 100) : 0}% known` : "No study sessions yet",
+        due.length ? `<button class="btn sm wk-due" data-a="go:wiki/flashcards/${due[0].id}">${ic("repeat", 13)}${due.length} ${due.length === 1 ? "deck" : "decks"} due for review</button>` : "");
+    }
+
+    const spCard = s => { const nf = roots(s.id).length, nt = D.todos.filter(t => !t.done && t.space === s.id).length;
+      return `<div class="st-space" data-a="space:${s.id}" data-drop-space="${s.id}" role="button" tabindex="0">${spaceTile(s, 34)}
+        <span class="st-sp-txt"><span class="st-sp-name">${esc(s.name)}</span><span class="ibx-s">${nf} ${nf === 1 ? "folder" : "folders"} · ${nt} open ${nt === 1 ? "ToDo" : "ToDos"}</span></span>
+        <button class="ib sm" data-a="space-menu:${s.id}" title="Space options">${ic("ellipsis", 14)}</button></div>`; };
+    const date = TODAY.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+    return header("Start", { lead: ic("house", 16, "var(--text-secondary)"), actions: `<span class="ibx-date">${date}</span>` }) + `<div class="scroll"><div class="home ibx st">
+      <div class="ibx-grid">
+        ${card("Inbox", num(over.length, true), open("pin/inbox"), list(over, "go:pin/inbox", "circle-check", "Nothing overdue"))}
+        ${card("Calendar", "", open("pin/calendar"), cal || empty("calendar", "Nothing more today or tomorrow"))}
+        ${card("ToDos", "", `<button class="ib sm" data-a="newtodo" title="New ToDo">${ic("plus", 14)}</button>${open("pin/todos")}`, list(todos, "go:pin/todos", "list-checks", "No open ToDos"))}
+        ${modHere("boards") ? card("Goals", "", `<button class="ib sm" data-a="newgoal" title="New goal">${ic("plus", 14)}</button>${open("plan/boards")}`, list(goals, "", "goal", "No goals yet", Infinity)) : ""}
+      </div>
+      <div class="st-week">${card("This week", `<span class="ibx-n">${fmtShort(thisMonday)} – ${fmtShort(sun)}</span>`, "", `<div class="wk-grid">${week}</div>`)}</div>
+      <div class="st-head"><h2 class="ibx-h2">Spaces</h2><span class="spacer"></span><button class="btn sm" data-a="space-new">${ic("plus", 13)}New space</button></div>
+      <div class="st-spaces">${D.spaces.map(spCard).join("")}</div>
+    </div></div>`;
   }
-  // save, redraw the page behind, then the dialog in place (keeping its scroll)
-  function ibxSave() {
-    store.set("ibxLayout", S.ibx); store.set("ibxRows", S.ibxRows); render();
-    if (!layer) return;
-    const db = layer.querySelector(".db"), top = db ? db.scrollTop : 0;
-    layer.innerHTML = ibxCustomHtml(); layer.firstElementChild.style.animation = "none";
-    layer.querySelector(".db").scrollTop = top;
-  }
-  /* ---------- Work: notes, canvas, stickies ---------- */
-  const STICKY_COLORS = { amber: ["var(--warning-soft)", "var(--warning)"], green: ["var(--success-soft)", "var(--success)"], blue: ["var(--info-soft)", "var(--info)"], violet: ["var(--violet-900)", "var(--violet-500)"], red: ["var(--danger-soft)", "var(--danger)"] };
+  /* ---------- Work: notes and canvas ---------- */
   // Notes: overview of all notes as cards; a single note opens full width (no list column)
   function viewNotes(id) {
     const note = id && D.notes.find(n => n.id === id);
@@ -699,7 +790,7 @@
         ? n.labels.map(l => `<span class="dot" style="background:${D.labels[l]}"></span>${esc(l)}`).join('<span style="color:var(--text-tertiary)">,</span> ')
         : `${ic("tag", 13)}Select labels`;
       const rows = list.map(n => `<div class="coll-row" data-a="go:work/notes/${n.id}" data-drag="note:${n.id}" draggable="true">
-          <span class="coll-name">${ic("file-text", 16, "var(--text-secondary)")}<span>${esc(n.title || "Untitled")}</span>${n.starred ? ic("star", 12, "var(--warning)") : ""}</span>
+          <span class="coll-name">${ic("file-text", 16, "var(--text-secondary)")}<span>${esc(n.title || "Untitled")}</span>${n.starred ? ic("star", 12, "var(--hl)") : ""}</span>
           <span>${folderChip("note", n)}</span>
           <span class="mono">${words(n)}</span>
           <span><span class="chip${(n.labels || []).length ? "" : " is-empty"}" data-a="note-labels:${n.id}">${labels(n)}</span></span>
@@ -716,7 +807,7 @@
         </div></div>`;
     }
     return header(`<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:work/notes">Notes</span> <span class="crumb-sep">›</span> <span data-note-title="${note.id}">${esc(note.title || "Untitled")}</span>`, { lead: ic("notebook-pen", 16, "var(--text-secondary)"),
-      actions: `${folderChip("note", note)}<button class="ib" data-a="star:note|${note.id}" title="${note.starred ? "Unstar" : "Star"}">${ic("star", 16, note.starred ? "var(--warning)" : "")}</button><button class="ib" data-a="note-del:${note.id}" title="Move to trash">${ic("trash-2")}</button>${newBtn}` }) +
+      actions: `${folderChip("note", note)}<button class="ib" data-a="star:note|${note.id}" title="${note.starred ? "Unstar" : "Star"}">${ic("star", 16, note.starred ? "var(--hl)" : "")}</button><button class="ib" data-a="note-del:${note.id}" title="Move to trash">${ic("trash-2")}</button>${newBtn}` }) +
       `<div class="scroll"><div class="doc"><h1 class="editable" contenteditable="true" data-edit="note-title:${note.id}" data-ph="Untitled">${esc(note.title)}</h1><div class="label-mono" style="margin:6px 0 18px">Edited ${note.updated === "now" ? "just now" : note.updated + " ago"}</div>
         <p class="editable note-body" contenteditable="true" data-edit="note-body:${note.id}" data-ph="Start writing…">${esc(note.body)}</p></div></div>`;
   }
@@ -727,7 +818,7 @@
   function viewCanvasOverview() {
     const count = (b, k) => b.items.filter(c => (c.kind || "card") === k).length;
     const rows = D.canvases.map(b => `<div class="coll-row c5" data-a="go:work/canvas/${b.id}" data-drag="canvas:${b.id}" draggable="true">
-        <span class="coll-name">${ic("layout-dashboard", 16, "var(--text-secondary)")}<span>${esc(b.name)}</span>${b.starred ? ic("star", 12, "var(--warning)") : ""}</span>
+        <span class="coll-name">${ic("layout-dashboard", 16, "var(--text-secondary)")}<span>${esc(b.name)}</span>${b.starred ? ic("star", 12, "var(--hl)") : ""}</span>
         <span class="mono">${count(b, "card")}</span><span class="mono">${count(b, "sticky")}</span>
         <span style="color:var(--text-secondary)">${b.updated === "now" ? "just now" : (b.updated || "–") + (b.updated ? " ago" : "")}</span>
         <button class="ib sm" data-a="canvas-menu:${b.id}" title="More">${ic("ellipsis", 14)}</button></div>`).join("");
@@ -751,18 +842,10 @@
       actions: `${folderChip("canvas", board)}<button class="ib" data-a="imenu:canvas|${board.id}" title="More">${ic("ellipsis")}</button><button class="btn sm" data-a="cv-add:sticky">${ic("sticky-note", 13)}Sticky</button><button class="btn sm primary" data-a="cv-add:card">${ic("square-plus", 13)}Card</button>` }) +
       `<div class="scroll canvas-wrap"><div class="canvas" id="canvas">${items}</div></div>`;
   }
-  function viewStickies(selId) {
-    const cards = D.stickies.map(s => { const c = STICKY_COLORS[s.color] || STICKY_COLORS.amber, f = folder(s.folder); return `<div class="sticky-card${s.id === selId ? " sel" : ""}" data-sticky="${s.id}" data-drag="sticky:${s.id}" style="background:${c[0]};border-color:${c[1]}">
-        <div class="editable sticky-text" contenteditable="true" data-edit="sticky:${s.id}" data-ph="Write a sticky…">${esc(s.text)}</div>
-        <div class="sticky-foot"><span class="chip sticky-folder${f ? "" : " is-empty"}" data-a="move:sticky|${s.id}" title="Move to folder">${ic(f ? "folder" : "folder-plus", 12)}${f ? esc(f.name) : "Folder"}</span><span class="spacer"></span><span class="mono" style="color:var(--text-tertiary);margin-right:4px">${s.updated}</span><button class="ib sm" data-a="sticky-color:${s.id}" title="Colour">${ic("palette", 13)}</button><button class="ib sm" data-a="sticky-del:${s.id}" title="Delete">${ic("trash-2", 13)}</button></div></div>`; }).join("");
-    return header("Stickies", { lead: ic("sticky-note", 16, "var(--text-secondary)"), count: D.stickies.length, actions: `<button class="btn sm primary" data-a="sticky-add">${ic("plus", 13)}Add sticky</button>` }) +
-      (D.stickies.length ? `<div class="scroll"><div class="stickies">${cards}</div></div>` : emptyState("sticky-note", "No stickies", "Stickies are quick personal notes. Jot something down before it becomes a work item.", `<button class="btn primary" data-a="sticky-add">Add sticky</button>`));
-  }
   function viewWork(parts) {
     switch (parts[1]) {
       case "notes": return viewNotes(parts[2]);
       case "canvas": return viewCanvas(parts[2]);
-      case "stickies": return viewStickies(parts[2]);
       default: return viewNotes();
     }
   }
@@ -986,7 +1069,7 @@
   const TL_SCALES = [["day", "Day"], ["month", "Month"], ["quarter", "Quarter"], ["year", "Year"]];
   const TL_LAYERS = [["todo", "ToDos"], ["event", "Events"], ["goal", "Goals"], ["review", "Reviews"], ["time", "Time"]];
   // where each layer comes from (tooltip of its chip)
-  const TL_SOURCE = { todo: "ToDos with a due date, from ToDos and the calendar", event: "One-off calendar events in a folder (repeating ones and ToDo time blocks are left out)", goal: "Horizon goals with a target date", review: "Flashcard decks in a folder: past study sessions and the next review", time: "Time logged on the time sheet and while studying flashcards" };
+  const TL_SOURCE = { todo: "ToDos with a due date, from ToDos and the calendar", event: "One-off calendar events in a folder (repeating ones and ToDo time blocks are left out)", goal: "Goals with a target date", review: "Flashcard decks in a folder: past study sessions and the next review", time: "Time logged on the time sheet and while studying flashcards" };
   const TL_MIN = 1.5, TL_MAX = 1440; // zoom limits in pixels per day
   S.tlPx = Math.min(TL_MAX, Math.max(TL_MIN, +store.get("tlPx", TL_PX[store.get("tlScale", "quarter")] || TL_PX.quarter) || TL_PX.quarter));
   // what the ruler shows at a scale: hours from 240px a day, days from 18px, weeks from 6px, otherwise only months
@@ -995,7 +1078,8 @@
   S.tlEmpty = store.get("tlEmpty", false); // show folders with nothing dated, too
   S.tlLayers = Object.assign(Object.fromEntries(TL_LAYERS.map(([k]) => [k, true])), store.get("tlLayers", {}));
   let tlClusters = []; // markers that share a spot, by index, for the click menu
-  const GOAL_C = { on: "var(--success)", risk: "var(--warning)", idea: "var(--text-tertiary)" };
+  // greys and the one accent: on track is the accent, at risk stands out in the strongest grey
+  const GOAL_C = { on: "var(--hl)", risk: "var(--text-primary)", off: "var(--text-primary)", idea: "var(--text-tertiary)" };
   // recurring events are left out: a weekly meeting would fill the whole lane; so are a ToDo's time blocks (the ToDo shows)
   function tlLane(fid) {
     const own = x => (x.folder || null) === fid, f = folder(fid), L = S.tlLayers, pts = [], spans = [], tags = [];
@@ -1007,7 +1091,6 @@
     const heat = L.time ? heatOf(fid) : {};
     return { fid, f, pts, spans, tags, heat, n: pts.length + spans.length + tags.length + Object.keys(heat).length };
   }
-  const tlCount = ids => ids.reduce((n, fid) => n + tlLane(fid).n, 0);
   // a goal's target as text: the day, plus the time when it has one
   const goalWhen = g => fmtShort(g.target) + (g.targetTime ? ", " + fmtT(inputToMin(g.targetTime)) : "");
   const tlLabel = it => it.k === "review" ? "Review · " + it.x.name : it.k === "goal" ? it.x.title : it.k === "event" ? it.x.title || "(No title)" : it.x.name;
@@ -1021,16 +1104,17 @@
     if (it.k === "goal") return `Goal · ${it.x.title}\nTarget ${f(it.d)}${it.x.targetTime ? ", " + fmtT(inputToMin(it.x.targetTime)) : ""} · ${{ on: "On track", risk: "At risk", idea: "Idea" }[it.x.conf] || ""}`;
   }
   const tlAct = it => it.k === "todo" ? `tl-todo:${it.x.id}` : it.k === "event" ? `open:event|${it.x.id}` : it.k === "goal" ? `open:goal|${it.x.id}` : `deck-sr:${it.x.id}`;
-  // fids in tree order (null = no folder); keep(f) keeps a lane without anything dated; opts.base indents below that folder
+  // fids in tree order (null = no folder); keep(f) keeps a lane without anything dated; opts.base indents below that folder;
+  // opts.lanes draws ready-made lanes instead (a lane's side replaces the folder column), opts.from/to/px fix the range and scale
   function tlChart(fids, keep, opts = {}) {
-    const lanes = fids.map(tlLane).filter(l => l.n || keep(l.f));
+    const lanes = opts.lanes || fids.map(tlLane).filter(l => l.n || keep(l.f));
     if (!lanes.length) return "";
-    const px = S.tlPx, mode = tlMode(px);
+    const px = opts.px || S.tlPx, mode = tlMode(px);
     // the range: whole months from a little before today (or the first date) to well after it (or the last date)
     const ds = lanes.flatMap(l => [...l.pts.map(p => p.d), ...l.spans.flatMap(s => [s.a, s.b]), ...l.tags.map(t => t.d), ...Object.keys(l.heat)]).sort();
     const lo = [addIso(TODAY_ISO, -45), ds[0] || TODAY_ISO].sort()[0], hi = [addIso(TODAY_ISO, 150), ds[ds.length - 1] || TODAY_ISO].sort()[1];
     const a = fromIso(lo < addIso(TODAY_ISO, -400) ? addIso(TODAY_ISO, -400) : lo), b = fromIso(hi > addIso(TODAY_ISO, 600) ? addIso(TODAY_ISO, 600) : hi);
-    const t0 = new Date(a.getFullYear(), a.getMonth(), 1), t1 = new Date(b.getFullYear(), b.getMonth() + 1, 1), s0 = iso(t0), N = isoDiff(s0, iso(t1)), W = Math.round(N * px);
+    const t0 = opts.from ? fromIso(opts.from) : new Date(a.getFullYear(), a.getMonth(), 1), t1 = opts.to ? addD(fromIso(opts.to), 1) : new Date(b.getFullYear(), b.getMonth() + 1, 1), s0 = iso(t0), N = isoDiff(s0, iso(t1)), W = Math.round(N * px);
     const X = d => isoDiff(s0, d) * px, inRange = d => d >= s0 && d < iso(t1), nowX = X(TODAY_ISO) + px * tlNowMin() / 1440;
     // where something sits within its day: at its time, otherwise mid-day (at the day's start once hours show)
     const at = (d, m) => X(d) + (m != null ? px * m / 1440 : mode === "day" ? 14 : px / 2);
@@ -1039,8 +1123,9 @@
     // at day level the visible days and their hours are drawn by tlFillDay, with a faint line per day
     let months = "", ticks = "", grid = "";
     if (mode !== "day") for (let m = new Date(t0); m < t1; m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) {
-      const x = X(iso(m)), days = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate(), yr = m.getMonth() === 0 || +m === +t0 ? `<em>${m.getFullYear()}</em>` : "";
-      months += `<span class="tlv-mo" style="left:${x}px;width:${days * px}px">${px * days > 140 ? MONTHS_LONG[m.getMonth()] : MONTHS[m.getMonth()]}${yr}</span>`;
+      const x = X(iso(m)), w = Math.min(X(iso(new Date(m.getFullYear(), m.getMonth() + 1, 1))), W) - x, yr = m.getMonth() === 0 || +m === +t0 ? `<em>${m.getFullYear()}</em>` : "";
+      const name = (w > 140 ? MONTHS_LONG : MONTHS)[m.getMonth()] + (yr && opts.from ? " " : "") + yr; // in a fixed range the name stays in view while it scrolls
+      months += opts.from ? `<span class="tlv-mo tlv-dh" style="left:${x}px;width:${w}px"><b>${name}</b></span>` : `<span class="tlv-mo" style="left:${x}px;width:${w}px">${name}</span>`;
       grid += `<i class="tlv-gm" style="left:${x}px"></i>`;
     }
     for (let i = 0; i < N; i++) {
@@ -1048,7 +1133,7 @@
       if (mode === "month") { ticks += `<span class="tlv-day${s === TODAY_ISO ? " now" : ""}${wd % 6 === 0 ? " we" : ""}" style="left:${x}px;width:${px}px"><b>${"SMTWTFS"[wd]}</b>${d.getDate()}</span>`; }
       else if (mode === "quarter" && wd === 1) ticks += `<span class="tlv-wk" style="left:${x}px">${d.getDate()}</span>`;
     }
-    const ruler = `<div class="tlv-head${mode === "year" ? " flat" : ""}"><div class="tlv-corner"><span class="label-mono">Folders</span><span class="mono">${lanes.length}</span></div>
+    const ruler = `<div class="tlv-head${mode === "year" ? " flat" : ""}"><div class="tlv-corner"><span class="label-mono">${opts.corner || "Folders"}</span><span class="mono">${lanes.length}</span></div>
       <div class="tlv-ruler${mode === "year" ? " flat" : ""}" style="width:${W}px"><div class="tlv-mos">${months}</div>${mode === "year" ? "" : `<div class="tlv-ticks">${ticks}</div>`}<span class="tlv-nowpill" style="left:${nowX}px">Today</span></div></div>`;
 
     tlClusters = [];
@@ -1080,7 +1165,7 @@
       const item = it => {
         const top = 12 + PT + it.row * 30 + 4, tip = esc(tlTip(it)), lbl = esc(tlLabel(it));
         if (it.k === "goal" || it.k === "review") {
-          const late = it.k === "review" && it.d < TODAY_ISO, c = it.k === "goal" ? GOAL_C[it.x.conf] || GOAL_C.idea : "var(--violet-500)";
+          const late = it.k === "review" && it.d < TODAY_ISO, c = it.k === "goal" ? GOAL_C[it.x.conf] || GOAL_C.idea : "var(--text-secondary)";
           return `<button class="tlv-tag t-${it.k}${late ? " is-late" : ""}" style="left:${it.x0}px;top:${top}px;--c:${c}" data-a="${tlAct(it)}" data-tip="${tip}">${ic(it.k === "goal" ? "flag" : "repeat", 12)}<span>${lbl}</span><em>${it.k === "goal" ? goalWhen(it.x) : fmtShort(it.d)}</em></button>`;
         }
         const w = Math.max(it.x1 - it.x0, 4);
@@ -1092,7 +1177,7 @@
       // left column: name, what is open, the time logged, and the project's progress
       const open = l.pts.filter(p => p.k === "todo" && !p.x.done), late = open.filter(p => p.d < TODAY_ISO).length, due = l.tags.filter(t => t.k === "review" && t.d <= TODAY_ISO).length;
       const meta = [open.length && `${open.length} open`, late && `<span class="late">${late} overdue</span>`, due && `${due} review${due > 1 ? "s" : ""} due`, total && fmtMin(total)].filter(Boolean).join(" · ") || (l.n ? [[l.tags.filter(x => x.k === "goal").length, "goal"], [l.tags.filter(x => x.k === "review").length, "deck"]].filter(([n]) => n).map(([n, w]) => n + " " + w + (n > 1 ? "s" : "")).join(" · ") || "Nothing open" : "Nothing dated yet");
-      const side = `<div class="tlv-side" style="padding-left:${16 + Math.min(Math.max(depth, 0), 4) * 14}px"${g ? ` data-drop="${g.id}"` : ""}>
+      const side = l.side != null ? l.side : `<div class="tlv-side" style="padding-left:${16 + Math.min(Math.max(depth, 0), 4) * 14}px"${g ? ` data-drop="${g.id}"` : ""}>
           <div class="tlv-fn"${g ? ` data-a="openfolder:${g.id}" title="${esc(fpath(g.id).map(p => p.name).join(" / "))}"` : ""}>${g ? folderIcon(g, 15) : ic("folder-x", 15, "var(--text-tertiary)")}<span>${g ? esc(g.name) : "No folder"}</span></div>
           <div class="tlv-meta">${meta}</div>
           ${g && g.project ? `<div class="tlv-prog"><span class="bar"><span style="width:${projProgress(g)}%"></span></span><span class="mono">${projProgress(g)}%${g.project.target ? " · " + esc(g.project.target) : ""}</span></div>` : ""}
@@ -1100,12 +1185,12 @@
       const ghost = l.n ? "" : `<button class="tlv-ghost" style="left:${Math.min(nowX + 14, W - 300)}px" data-a="tl-add:${l.fid || ""}">${ic("plus", 13)}Add a ToDo, event, goal or deck</button>`;
       return `<div class="tlv-lane" style="height:${H}px">${side}<div class="tlv-cv" style="width:${W}px">${groups.map(mk).join("")}${items.map(item).join("")}${heatRow}${ghost}</div></div>`;
     };
-    return `<div class="tlv" data-now="${nowX}" data-t0="${X(TODAY_ISO)}" data-px="${px}"${mode === "day" ? ` data-s0="${s0}" data-n="${N}"` : ""}>${ruler}
+    return `<div class="tlv"${opts.px ? ' data-fixed="1"' : ""} data-now="${nowX}" data-t0="${X(TODAY_ISO)}" data-px="${px}"${mode === "day" ? ` data-s0="${s0}" data-n="${N}"` : ""}>${ruler}
       <div class="tlv-body"><div class="tlv-grid${mode === "day" ? " days" : ""}" style="width:${W}px;--px:${px}px">${grid}<i class="tlv-now" style="left:${nowX}px"></i></div>${lanes.map(lane).join("")}</div></div>`;
   }
   // toolbar: layers (also the legend), empty folders (to add to them), scale and today
   function tlToolbar(all) {
-    const g = { todo: `<i class="tlv-pt p-todo"></i>`, event: `<i class="tlv-pt p-ev" style="--c:var(--blue-500)"></i>`, goal: ic("flag", 12, "var(--success)"), review: ic("repeat", 12, "var(--violet-500)"), time: `<i class="tlv-key k-time"></i>` };
+    const g = { todo: `<i class="tlv-pt p-todo"></i>`, event: `<i class="tlv-pt p-ev" style="--c:var(--text-secondary)"></i>`, goal: ic("flag", 12, "var(--hl)"), review: ic("repeat", 12, "var(--text-secondary)"), time: `<i class="tlv-key k-time"></i>` };
     return `<div class="tlv-tools"><div class="tlv-layers" role="group" aria-label="Show on the timeline">${TL_LAYERS.map(([k, l]) => `<button class="tlv-ly${S.tlLayers[k] ? " on" : ""}" data-a="tl-layer:${k}" aria-pressed="${S.tlLayers[k]}" title="${esc(TL_SOURCE[k])}">${g[k]}${l}</button>`).join("")}</div>
       <span class="spacer"></span>${all ? `<button class="tlv-ly${S.tlEmpty ? " on" : ""}" data-a="tl-empty" aria-pressed="${S.tlEmpty}" title="Also show folders with nothing dated yet">${ic("folder", 12)}Empty folders</button>` : ""}
       <div class="seg tl-zoom" role="group" aria-label="Scale" title="Ctrl + mouse wheel zooms, Shift + mouse wheel scrolls sideways">${TL_SCALES.map(([k, l]) => `<button class="${Math.abs(S.tlPx - TL_PX[k]) < .05 ? "on" : ""}" data-a="tl-scale:${k}">${l}</button>`).join("")}</div>
@@ -1140,7 +1225,7 @@
   let tlZoom = null;
   document.addEventListener("wheel", e => {
     if (!e.ctrlKey && !e.shiftKey) return;
-    const el = e.target.closest && e.target.closest("[data-keepx]"), tl = el && el.querySelector(".tlv"); if (!tl) return;
+    const el = e.target.closest && e.target.closest("[data-keepx]"), tl = el && el.querySelector(".tlv"); if (!tl || tl.dataset.fixed) return;
     e.preventDefault(); // instead of the browser's page zoom (Ctrl) or its sideways scroll (Shift)
     const delta = (e.deltaY || e.deltaX) * (e.deltaMode === 1 ? 16 : 1); // browsers may report Shift + wheel as deltaX
     if (!e.ctrlKey) { el.scrollLeft += delta; return; }
@@ -1163,13 +1248,13 @@
     openMenu(el, [{ head: "New in " + name }, ...tlNewItems(fid),
       ...(decks.length || goals.length || todos.length ? ["-", { head: "Put on this timeline" }] : []),
       ...decks.map(k => ({ icon: "repeat", label: `Review deck: ${k.name}${own(k) ? "" : "  ·  moves here"}`, run: () => { k.folder = fid; k.sr.on = true; if (k.sr.next < TODAY_ISO) k.sr.next = TODAY_ISO; if (fid) revealFolder(fid); render(); toast(`${k.name}: next review ${fmtShort(k.sr.next)}`); } })),
-      ...goals.map(g => ({ icon: "flag", label: `Target date for: ${g.title}`, run: () => openPlanDialog("goal", { folder: fid, target: addIso(TODAY_ISO, 30) }, g.id) })),
-      ...todos.map(t => ({ icon: "calendar", label: `Due date for: ${t.text}`, run: () => openTodoDialog({}, t.id) }))]);
+      ...goals.map(g => ({ icon: "flag", label: `Target date for: ${g.title}`, run: () => goalOnTimeline(g.id, fid) })),
+      ...todos.map(t => ({ icon: "calendar", label: `Due date for: ${t.text}`, run: () => openPanel("todo", t.id) }))]);
   }
   const tlNewItems = fid => [
     { icon: "circle", label: "ToDo with a due date…", run: () => openTodoDialog({ folder: fid, due: plusDays(0) }) },
     { icon: "calendar", label: "Event…", run: () => createItem("event", fid) },
-    { icon: "flag", label: "Goal with a target date…", run: () => openPlanDialog("goal", { folder: fid, target: addIso(TODAY_ISO, 30) }) }];
+    { icon: "flag", label: "Goal with a target date…", run: () => openCreate({ t: "goal", folder: fid, target: addIso(TODAY_ISO, 30) }) }];
   // hover tooltips for timeline items (text lines in data-tip)
   let tipEl = null;
   document.addEventListener("mouseover", e => {
@@ -1183,22 +1268,6 @@
     tipEl.style.left = Math.max(8, Math.min(innerWidth - w - 8, (r.width > 120 ? e.clientX : r.left + r.width / 2) - w / 2)) + "px";
     tipEl.style.top = (r.top - h - 8 < 8 ? r.bottom + 8 : r.top - h - 8) + "px";
   });
-  // a text box on a horizon page: write in it, give it a folder, turn it into an element when it should become one
-  function hzBoxCard(o) {
-    const f = folder(o.folder);
-    return `<div class="hz-card hz-box" data-drag="box:${o.id}" draggable="true"><div class="hz-t hz-box-text editable" data-edit="hz-box:${o.id}" data-ph="Write something…">${esc(o.text || "")}</div>
-      <button class="ib sm hz-x" data-a="hz-box-del:${o.id}" title="Delete box">${ic("x", 14)}</button>
-      <div class="hz-meta"><span class="chip${f ? "" : " is-empty"}" data-a="hz-box-folder:${o.id}" title="Choose a folder">${f ? folderIcon(f, 13) : ic("folder-plus", 13)}${f ? esc(f.name) : "No folder"}</span>
-        <span class="chip hz-box-conv" data-a="hz-box-conv:${o.id}" title="Replace this box with an element">${ic("replace", 13)}Turn into…</span></div></div>`;
-  }
-  // a horizon card for anything that isn't a goal: click opens the element, "…" takes the card off the page
-  function hzCard(t, x, o) {
-    const T = TYPES[t], act = t === "todo" ? `tl-todo:${x.id}` : `open:${t}|${x.id}`;
-    const when = t === "todo" ? x.due : t === "event" ? fmtShort(x.date) + (x.allDay ? "" : ", " + fmtT(x.start)) : t === "file" ? x.size : "";
-    return `<div class="hz-card" data-a="${act}" data-drag="${t}:${x.id}" draggable="true"><div class="hz-t${x.done ? " is-done" : ""}">${esc(T.name(x))}</div>
-      <button class="ib sm hz-x" data-a="hz-card-menu:${o.id}" title="Card options">${ic("ellipsis", 14)}</button>
-      <div class="hz-meta">${folderChip(t, x)}<span class="chip">${ic(T.icon(x), 13, x.done ? "var(--success)" : "")}${T.label}</span>${when ? `<span class="chip">${ic("calendar", 13)}${esc(when)}</span>` : ""}</div></div>`;
-  }
   /* ---------- time tracking: a timer, entries by day, a week grid and reports, all on D.timeLog ---------- */
   const POMO_MIN = 25, TM_IDLE = 10 * 6e4; // a Pomodoro block; how long away counts as idle
   const tmElapsed = () => Date.now() - D.timer.start;
@@ -1294,7 +1363,6 @@
   }
   function viewTime() {
     const T = D.timer, f = folder(T.folder), td = todo(T.todo), week = tmSum(tmIn(thisMonday, addIso(thisMonday, 6))), goal = D.timeGoal, tab = ["entries", "week", "reports"].includes(S.tmTab) ? S.tmTab : "entries";
-    const tabs = `<div class="tabs" role="tablist">${[["entries", "Entries"], ["week", "Week"], ["reports", "Reports"]].map(([k, l]) => `<button class="tab${tab === k ? " active" : ""}" data-a="tm-tab:${k}" role="tab" aria-selected="${tab === k}">${l}</button>`).join("")}</div>`;
     const bar = `<div class="ibx-card tm-bar${T.running ? " on" : ""}"><input id="tm-q" class="tm-q" placeholder="What are you working on? Add #tags" value="${esc(T.note)}" autocomplete="off" aria-label="What are you working on?">
       <span class="chip${f ? "" : " is-empty"}" data-a="tm-t-folder" title="Folder">${f ? folderIcon(f, 13) : ic("folder-plus", 13)}${f ? esc(f.name) : "Folder"}</span>
       <span class="chip tm-td${td ? "" : " is-empty"}" data-a="tm-t-todo" title="ToDo">${ic("circle", 13)}<span>${td ? esc(td.text) : "ToDo"}</span></span>
@@ -1305,8 +1373,133 @@
     const tiles = `<div class="stats tm-stats">${stat(tmDur(tmSum(tmIn(TODAY_ISO, TODAY_ISO))), "Today", "sun")}${stat(tmDur(week), "This week", "calendar-range")}
       <div class="stat tm-goal" data-a="tm-goal" title="Set a weekly goal"><div style="display:flex;justify-content:space-between;align-items:center"><span class="v">${goal ? Math.round(week / goal * 100) + "%" : "–"}</span>${ic("target", 16, "var(--text-tertiary)")}</div><div class="k">${goal ? `of ${tmDur(goal)} a week` : "Set a weekly goal"}</div>${goal ? `<div class="bar"><span style="width:${pct}%"></span></div>` : ""}</div></div>`;
     const body = tab === "week" ? tmWeekGrid() : tab === "reports" ? tmReports() : tmEntries();
-    return header("Time tracking", { lead: ic("timer", 16, "var(--text-secondary)"), mid: tabs, actions: `<button class="btn sm" data-a="tm-add:">${ic("plus", 13)}Add time</button>` }) +
+    return header("Time tracking" + ` <span class="crumb-sep">›</span> ${{ entries: "Entries", week: "Week", reports: "Reports" }[tab]}`, { lead: ic("timer", 16, "var(--text-secondary)"), actions: `<button class="btn sm" data-a="tm-add:">${ic("plus", 13)}Add time</button>` }) +
       `<div class="scroll"><div class="tm">${bar}${tab === "reports" ? "" : tiles}${body}</div></div>`;
+  }
+  /* ---------- Boards: pages with columns of cards; a card is a goal, ToDo, event, deck, note, canvas or file, or plain text ---------- */
+  const board = id => D.boards.find(b => b.id === id);
+  const BOARD_REF = ["goal", "todo", "event", "deck", "note", "canvas", "file"];
+  const cardItem = k => BOARD_REF.includes(k.t) ? find(k.t, k.ref) : null;
+  // a card whose element is gone (in the trash, in another space, its module off) is not shown; it comes back with the element
+  const cardLive = k => k.t === "text" || !!cardItem(k);
+  const BOARD_TPLS = [["kanban", "columns-3", "To do, Doing, Done", "Board", ["To do", "Doing", "Done"]], ["goals", "goal", "Now, Next, Later", "Goals", ["Now", "Next", "Later"]], ["empty", "square-dashed", "One empty column", "Board", ["Ideas"]]];
+  function newBoard(tpl = "kanban", sp = S.space || lastSpaceId()) {
+    const t = BOARD_TPLS.find(x => x[0] === tpl) || BOARD_TPLS[0];
+    const b = { id: uid("bd"), name: t[3], space: sp, cols: t[4].map(name => ({ id: uid("bc"), name })), cards: [] };
+    D.boards.push(b); return b;
+  }
+  // the board and column a goal sits on first (a goal can be on more than one board)
+  const goalPlace = g => { for (const b of D.boards) { const k = b.cards.find(x => x.t === "goal" && x.ref === g.id); if (k) return { b, k, c: b.cols.find(c => c.id === k.col) }; } return null; };
+  function boardCard(b, k) {
+    const ref = b.id + "|" + k.id;
+    if (k.t === "text") return S.bEdit === k.id ? `<div class="bd-card bk-text editing" data-bcard="${ref}"><textarea id="bk-edit" data-bk="${ref}" rows="3" placeholder="Write something…">${esc(k.text)}</textarea></div>`
+      : `<div class="bd-card bk-text" data-bcard="${ref}" draggable="true" data-a="bk-edit:${ref}"><div class="bk-b${k.text ? "" : " bk-ph"}">${k.text ? esc(k.text) : "Empty card"}</div><button class="ib sm bk-more" data-a="bk-menu:${ref}" title="More">${ic("ellipsis", 13)}</button></div>`;
+    const x = cardItem(k), T = TYPES[k.t];
+    let lead = ic(T.icon(x), 15, "var(--text-secondary)"), meta = "", extra = "";
+    if (k.t === "goal") { const st = goalSt(x), p = goalPct(x); lead = ic(st[2], 15, GOAL_C[x.conf] || GOAL_C.idea); meta = [x.conf !== "idea" ? st[1] : "", x.target ? fmtShort(x.target) : ""].filter(Boolean).join(" · "); if (p != null) extra = `<div class="bk-prog"><span class="bar"><span style="width:${p}%"></span></span>${p}%</div>`; }
+    else if (k.t === "todo") { lead = `<button class="todo-ck bk-ck${x.done ? " on" : ""}" data-a="todo:${x.id}" role="checkbox" aria-checked="${!!x.done}" title="${x.done ? "Mark as open" : "Mark as done"}">${x.done ? ic("check", 11) : ""}</button>`; meta = x.due ? `<span${!x.done && dayDiff(x.due) < 0 ? ' style="color:var(--danger)"' : ""}>${x.due}</span>` : ""; }
+    else if (k.t === "note") meta = esc((x.title ? (x.body || "").split("\n")[0] : "").slice(0, 80));
+    else meta = itemDetail(k.t, x);
+    return `<div class="bd-card bk-${k.t}" data-bcard="${ref}" draggable="true" data-a="open:${k.t}|${x.id}">
+      <div class="bk-h">${lead}<span class="bk-t${k.t === "todo" && x.done ? " done" : ""}">${esc(T.name(x))}</span><button class="ib sm bk-more" data-a="bk-menu:${ref}" title="More">${ic("ellipsis", 13)}</button></div>
+      ${meta ? `<div class="bk-m"><span class="bk-type">${T.label}</span>${meta}</div>` : `<div class="bk-m"><span class="bk-type">${T.label}</span></div>`}${extra}</div>`;
+  }
+  function viewBoards(id) {
+    const b = id && board(id), lead = ic("square-kanban", 16, "var(--text-secondary)");
+    if (id && !b) return header("Boards", { lead }) + emptyState("square-kanban", "Board not found", "It may have been deleted, or it belongs to another space.", `<button class="btn" data-a="go:plan/boards">All boards</button>`);
+    if (!b) {
+      const tile = x => { const n = x.cards.filter(cardLive).length;
+        return `<button class="bd-tile" data-a="go:plan/boards/${x.id}" data-bmenu="${x.id}"><span class="bd-tile-h">${ic("square-kanban", 16, "var(--text-secondary)")}<b>${esc(x.name || "Untitled board")}</b></span>
+          <span class="bd-tile-cols">${x.cols.map(c => `<span>${esc(c.name)}<i>${x.cards.filter(k => k.col === c.id && cardLive(k)).length}</i></span>`).join("")}</span>
+          <span class="ibx-s">${n} ${n === 1 ? "card" : "cards"}</span></button>`; };
+      return header("Boards", { lead, actions: `<button class="btn sm primary" data-a="board-add">${ic("plus", 13)}New board</button>` }) + `<div class="scroll"><div class="coll">
+        <div class="coll-head"><span class="coll-icon">${ic("square-kanban", 24)}</span><h1>Boards</h1></div>
+        <p class="coll-desc">A board is a page with columns. Track goals on it, or ToDos, events, decks and notes, or plain text cards, and move them from column to column.</p>
+        ${D.boards.length ? `<div class="bd-tiles">${D.boards.map(tile).join("")}</div>` : emptyState("square-kanban", "No boards yet", "Make one for your goals, a project, a reading list – anything you want to keep track of.", `<button class="btn primary" data-a="board-add">New board</button>`)}
+      </div></div>`;
+    }
+    const col = c => { const cards = b.cards.filter(k => k.col === c.id && cardLive(k));
+      return `<section class="bd-col" data-bcol="${b.id}|${c.id}">
+        <div class="bd-col-h"><span class="bd-col-n editable" contenteditable="true" data-edit="bcol-name:${b.id}:${c.id}" data-ph="Column" spellcheck="false">${esc(c.name)}</span><span class="bd-count">${cards.length}</span><span class="spacer"></span>
+          <button class="ib sm" data-a="bcard-add:${b.id}|${c.id}" title="Add a card">${ic("plus", 14)}</button><button class="ib sm" data-a="bcol-menu:${b.id}|${c.id}" title="Column options">${ic("ellipsis", 14)}</button></div>
+        <div class="bd-cards">${cards.map(k => boardCard(b, k)).join("")}</div>
+        <button class="bd-add" data-a="bcard-add:${b.id}|${c.id}">${ic("plus", 14)}Add a card</button></section>`; };
+    return header(`<span class="ph-crumb" data-a="go:plan/boards">Boards</span> <span class="crumb-sep">›</span> <span class="bd-name editable" contenteditable="true" data-edit="board-name:${b.id}" data-ph="Board name" spellcheck="false">${esc(b.name)}</span>`, { lead,
+      actions: `<button class="btn sm" data-a="bcol-add:${b.id}">${ic("plus", 13)}Column</button><button class="ib" data-a="board-menu:${b.id}" title="More">${ic("ellipsis")}</button>` }) +
+      `<div class="scroll bd-scroll"><div class="bd">${b.cols.map(col).join("")}<button class="bd-newcol" data-a="bcol-add:${b.id}">${ic("plus", 14)}Add column</button></div></div>`;
+  }
+  // "+" on a column: something new right on the board, a text card, or what already exists in this space
+  function boardAddMenu(el, b, cid) {
+    const at = { b: b.id, c: cid }, mk = t => () => openCreate({ t, board: at, folder: null });
+    openMenu(el, [{ head: "New on this board" },
+      { icon: "circle", label: "ToDo", run: mk("todo") }, { icon: "goal", label: "Goal", run: mk("goal") }, { icon: "calendar", label: "Event", run: mk("event") },
+      ...(modOn(b.space, "learn") ? [{ icon: "gallery-vertical-end", label: "Deck", run: mk("deck") }] : []),
+      { icon: "file-text", label: "Note", run: mk("note") },
+      { icon: "type", label: "Text card", run: () => { const k = { id: uid("bk"), col: cid, t: "text", text: "" }; b.cards.push(k); S.bEdit = k.id; render(); bkFocus(); } },
+      "-", { icon: "list-plus", label: "Add something that exists…", run: () => boardAddExisting(b, cid) }]);
+  }
+  const bkFocus = () => setTimeout(() => { const t = document.getElementById("bk-edit"); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } });
+  function boardAddExisting(b, cid) {
+    const on = new Set(b.cards.map(k => k.t + ":" + k.ref)), cn = (b.cols.find(c => c.id === cid) || {}).name || "the board", items = [];
+    BOARD_REF.forEach(t => { if (TYPE_MOD[t] && !modOn(b.space, TYPE_MOD[t])) return;
+      TYPES[t].list().filter(x => x.space === b.space && !on.has(t + ":" + x.id) && !(t === "todo" && x.done) && !(t === "event" && (x.todo || (!x.rrule && (x.endDate || x.date) < TODAY_ISO))))
+        .forEach(x => items.push({ group: TYPES[t].plural, icon: TYPES[t].icon(x), label: TYPES[t].name(x), run: () => { b.cards.push({ id: uid("bk"), col: cid, t, ref: x.id }); render(); toast("Added to " + cn); } })); });
+    openPalette(items, "Find a goal, ToDo, event, deck, note or file…");
+  }
+  function boardCardMenu(el, bid, kid) {
+    const b = board(bid), k = b && b.cards.find(x => x.id === kid); if (!k) return;
+    const x = cardItem(k), T = TYPES[k.t];
+    openMenu(el, [
+      ...(x ? [{ icon: T.icon(x), label: "Open", run: () => openItem(k.t, x.id) }] : [{ icon: "pencil", label: "Edit text", run: () => { S.bEdit = k.id; render(); bkFocus(); } }]),
+      ...(b.cols.length > 1 ? [{ head: "Move to" }, ...b.cols.filter(c => c.id !== k.col).map(c => ({ icon: "columns-3", label: c.name || "Untitled", run: () => { b.cards.splice(b.cards.indexOf(k), 1); k.col = c.id; b.cards.push(k); render(); } }))] : []),
+      "-",
+      x ? { icon: "x", label: "Remove from the board", run: () => { b.cards.splice(b.cards.indexOf(k), 1); render(); toast(T.name(x) + " removed from " + b.name + " · it still exists"); } }
+        : { icon: "trash-2", color: "var(--danger)", label: "Delete card", run: () => { b.cards.splice(b.cards.indexOf(k), 1); render(); } },
+    ]);
+  }
+  function boardColMenu(el, bid, cid) {
+    const b = board(bid), i = b ? b.cols.findIndex(c => c.id === cid) : -1; if (i < 0) return;
+    const c = b.cols[i], swap = j => () => { b.cols.splice(i, 1); b.cols.splice(j, 0, c); render(); };
+    openMenu(el, [
+      { icon: "pencil", label: "Rename", run: () => focusEdit(`[data-edit="bcol-name:${bid}:${cid}"]`) },
+      ...(i > 0 ? [{ icon: "arrow-left", label: "Move left", run: swap(i - 1) }] : []),
+      ...(i < b.cols.length - 1 ? [{ icon: "arrow-right", label: "Move right", run: swap(i + 1) }] : []),
+      "-",
+      { icon: "trash-2", color: "var(--danger)", label: "Delete column…", run: () => {
+        const n = b.cards.filter(k => k.col === cid).length, del = () => { b.cols.splice(b.cols.indexOf(c), 1); b.cards = b.cards.filter(k => k.col !== cid); render(); toast("Column deleted"); };
+        if (!n) return del();
+        confirmDelete("Delete column?", `“${c.name}” and its ${n} ${n === 1 ? "card" : "cards"} will be removed from the board. Goals, ToDos and everything else on it stay where they are; text cards are deleted. This can’t be undone.`, del, "Delete column"); } },
+    ]);
+  }
+  function boardMenu(el, bid) {
+    const b = board(bid); if (!b) return;
+    openMenu(el, [
+      { icon: "pencil", label: "Rename", run: () => { if (S.route !== "plan/boards/" + bid) go("plan/boards/" + bid); focusEdit(`[data-edit="board-name:${bid}"]`); } },
+      { icon: "columns-3", label: "Add column", run: () => A["bcol-add"](bid) },
+      "-",
+      { icon: "trash-2", color: "var(--danger)", label: "Delete board…", run: () => confirmDelete("Delete board?", `“${b.name}” and its columns will be removed. Goals, ToDos and everything else on it stay where they are; text cards are deleted. This can’t be undone.`, () => {
+        D.boards.splice(D.boards.indexOf(b), 1); S.route.startsWith("plan/boards/" + bid) ? go("plan/boards") : render(); toast("Board deleted"); }, "Delete board") },
+    ]);
+  }
+  // where "New" puts what it makes: the board it came from, else for a goal the space's first board (or a new "Goals" board)
+  function draftBoard(d) {
+    const ok = d.board && board(d.board.b) && board(d.board.b).space === d.space;
+    if (ok) return d.board;
+    if (d.t !== "goal" || d.board === null) return null;
+    const b = D.boards.find(x => x.space === d.space);
+    return b ? { b: b.id, c: (b.cols[0] || {}).id } : { make: true };
+  }
+  const boardLabel = at => { if (!at) return "No board"; if (at.make) return "New board “Goals”"; const b = board(at.b), c = b && b.cols.find(x => x.id === at.c); return b ? b.name + (c ? " · " + c.name : "") : "No board"; };
+  function boardPicker(el, sp, cur, onPick) {
+    const rows = D.boards.filter(b => b.space === sp).flatMap(b => [{ head: b.name || "Untitled board" }, ...b.cols.map(c => ({ icon: "columns-3", label: c.name || "Untitled", check: !!cur && cur.b === b.id && cur.c === c.id, run: () => onPick({ b: b.id, c: c.id }) }))]);
+    openMenu(el, [{ icon: "circle-off", label: "No board", check: !cur, run: () => onPick(null) }, ...(rows.length ? ["-", ...rows] : [])]);
+  }
+  // put an element on a board (at = { b, c } or { make: true } for a new "Goals" board)
+  function putOnBoard(at, t, id, sp) {
+    if (!at) return;
+    const b = at.make ? newBoard("goals", sp) : board(at.b); if (!b) return;
+    const c = b.cols.find(x => x.id === at.c) || b.cols[0]; if (!c) return;
+    b.cards.push({ id: uid("bk"), col: c.id, t, ref: id });
   }
   function viewPlan(parts) {
     const page = { roadmap: "timelines" }[parts[1]] || parts[1] || "timelines";
@@ -1315,44 +1508,14 @@
       // "Add" and each lane's "+" create only the existing kinds (ToDo, event, goal) or put a deck on a timeline
       const order = [], walk = pid => kids(pid).forEach(f => { order.push(f.id); walk(f.id); }); walk(null);
       const chart = tlChart(order.concat(null), f => !!(f && (f.project || S.tlEmpty)));
-      return header("Timelines", { lead: ic("chart-gantt", 16, "var(--text-secondary)"), actions: `<button class="btn sm" data-a="tl-add-any">${ic("plus", 13)}Add</button>` }) + tlToolbar(true) +
+      return header("Roadmap", { lead: ic("chart-gantt", 16, "var(--text-secondary)"), actions: `<button class="btn sm" data-a="tl-add-any">${ic("plus", 13)}Add</button>` }) + tlToolbar(true) +
         (chart ? `<div class="scroll tlv-scroll" data-keepx="all">${chart}</div>`
           : emptyState("chart-gantt", "Nothing dated yet", "Every folder is a timeline of its ToDos with a due date, events, goals with a target date, flashcard reviews and logged time. Add one here or date something elsewhere.",
             `${D.folders.length ? `<button class="btn" data-a="tl-empty">Show empty folders</button>` : ""}<button class="btn primary" data-a="tl-add-any">Add something</button>`));
     }
-    if (page === "horizons") {
-      // one horizon page: its name, column names and subtitles are edited in place; columns scroll sideways once they no longer fit
-      const pg = hzPage(parts[2]), n = pg.cols.length;
-      const conf = { on: ["circle-check", "var(--success)", "On track"], risk: ["circle-alert", "var(--warning)", "At risk"], idea: ["circle-dashed", "var(--text-tertiary)", "Idea"] };
-      const col = h => {
-        const items = hzEntries(pg.id, h.id);
-        return `<div class="hz-col" data-hzcol="${h.id}"><div class="hz-head"><span class="label-mono editable hz-name" contenteditable="true" data-edit="hz-col:${pg.id}:${h.id}" data-ph="Untitled" spellcheck="false">${esc(h.name)}</span><span class="mono" style="color:var(--text-tertiary)">${items.length}</span><button class="ib sm" data-a="hz-col-menu:${pg.id}|${h.id}" title="Column options">${ic("ellipsis", 14)}</button></div>
-          <div class="hz-sub editable" contenteditable="true" data-edit="hz-sub:${pg.id}:${h.id}" data-ph="Add a subtitle…">${esc(h.sub || "")}</div>
-          ${items.map(({ t, x, o }) => { if (t === "box") return hzBoxCard(o); if (t !== "goal") return hzCard(t, x, o); const c = conf[x.conf] || conf.idea; return `<div class="hz-card" data-a="open:goal|${x.id}" data-drag="goal:${x.id}" draggable="true"><div class="hz-t">${esc(x.title)}</div>${x.desc ? `<div class="hz-d">${esc(x.desc)}</div>` : ""}<div class="hz-meta">${folderChip("goal", x)}<span class="chip">${ic(c[0], 13, c[1])}${c[2]}</span>${x.target ? `<span class="chip" title="Target">${ic("flag", 13)}${goalWhen(x)}</span>` : ""}</div></div>`; }).join("")}
-          <button class="hz-add" data-a="hz-add:${pg.id}|${h.id}">${ic("plus", 14)}Add element</button></div>`;
-      };
-      const acts = `${folderChip("hzpage", pg)}<button class="btn sm" data-a="hz-col-add:${pg.id}">${ic("plus", 13)}Column</button><button class="btn sm primary" data-a="hz-add:${pg.id}|${pg.cols[0].id}">${ic("plus", 13)}Add element</button><button class="ib" data-a="hz-page-menu:${pg.id}" title="Page options">${ic("ellipsis")}</button>`;
-      return header(`<div class="hz-switch" role="button" tabindex="0" data-a="hz-switch:${pg.id}" title="Switch horizon page · double-click the name to rename" aria-haspopup="menu" aria-expanded="false">${ic("telescope", 16, "var(--text-secondary)")}<span class="hz-title" data-edit="hz-page:${pg.id}" data-ph="Untitled">${esc(pg.name)}</span>${ic("chevron-down", 14, "var(--text-tertiary)")}</div>`, { actions: acts }) +
-        `<div class="scroll"><div class="hz" style="grid-template-columns:repeat(${n},minmax(248px,1fr)) 180px;min-width:${n * 260 + 212}px">${pg.cols.map(col).join("")}
-          <button class="hz-add hz-newcol" data-a="hz-col-add:${pg.id}">${ic("plus", 14)}Add column</button></div></div>`;
-    }
+    if (page === "boards" || page === "goals" || page === "horizons") return viewBoards(parts[2]);
     if (page === "time") {
       return viewTime();
-    }
-    if (page === "analytics") {
-      // single-series bars (one hue = magnitude); values as direct labels in text ink, tooltip per bar
-      const open = D.todos.filter(t => !t.done), tops = kids(null);
-      const weekLog = tmIn(thisMonday, addIso(thisMonday, 6));
-      const hoursIn = f => { const ids = new Set(subtreeIds(f.id)); return tmSum(weekLog.filter(e => ids.has(logFolder(e)))) / 60; };
-      const bars = (rows, unit) => { const max = Math.max(1, ...rows.map(r => r.v)); return `<div class="an-bars">${rows.map(r => `<div class="an-row" title="${esc(r.name)}: ${fmtH(r.v)}${unit}"><span class="an-lbl">${r.lead || ""}${esc(r.name)}</span><span class="an-track"><span class="an-bar" style="width:${r.v / max * 100}%"></span></span><span class="an-v">${fmtH(r.v)}${unit}</span></div>`).join("")}</div>`; };
-      const totalH = tmSum(weekLog) / 60;
-      return header("Analytics", { lead: ic("chart-column", 16, "var(--text-secondary)") }) + `<div class="scroll"><div class="home">
-        <div class="stats">${stat(open.length, "Open ToDos", "circle")}${stat(D.todos.length - open.length, "Completed", "circle-check")}${stat(fmtH(totalH) + "h", "Logged this week", "timer")}${stat(open.filter(t => t.prio === 1).length, "Urgent and open", "circle-alert")}</div>
-        <div class="an-grid">
-          <div class="card"><div class="an-title">Open ToDos by folder</div>${bars(tops.map(f => ({ name: f.name, lead: folderIcon(f, 13), v: deepItems(f.id, ["todo"]).filter(i => !i.x.done).length })), "")}</div>
-          <div class="card"><div class="an-title">Open ToDos by priority</div>${bars(D.priorities.slice(1).concat(D.priorities[0]).map(p => ({ name: p.name, lead: ic(p.icon, 13, p.color), v: open.filter(t => (t.prio || 0) === p.id).length })), "")}</div>
-          <div class="card"><div class="an-title">Hours logged this week</div>${bars(tops.map(f => ({ name: f.name, lead: folderIcon(f, 13), v: hoursIn(f) })), "h")}</div>
-        </div></div></div>`;
     }
     if (page === "calendar") return viewCalendar();
     return viewPlan(["plan", "timelines"]);
@@ -1365,7 +1528,7 @@
       const row = (k, v) => `<div class="box-row"><div class="l"><span>${k}</span></div><span style="color:var(--text-secondary)">${v}</span></div>`;
       return header(path.map(p => `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="openfolder:${p.id}">${esc(p.name)}</span> <span class="crumb-sep">›</span> `).join("") + esc(f.name), { lead: ic(f.icon, 16, "var(--text-secondary)"),
         actions: tr ? `<button class="btn sm" data-a="trash-restore:${D.trash.indexOf(tr)}">${ic("rotate-ccw", 13)}Restore</button>`
-          : `${folderChip("file", f)}<button class="ib" data-a="star:file|${f.id}" title="${f.starred ? "Unstar" : "Star"}">${ic("star", 16, f.starred ? "var(--warning)" : "")}</button><button class="ib" data-a="trash:file|${f.id}" title="Move to trash">${ic("trash-2")}</button><button class="btn sm" data-a="toast:Download started">${ic("download", 13)}Download</button>` }) +
+          : `${folderChip("file", f)}<button class="ib" data-a="star:file|${f.id}" title="${f.starred ? "Unstar" : "Star"}">${ic("star", 16, f.starred ? "var(--hl)" : "")}</button><button class="ib" data-a="trash:file|${f.id}" title="Move to trash">${ic("trash-2")}</button><button class="btn sm" data-a="toast:Download started">${ic("download", 13)}Download</button>` }) +
         `<div class="scroll"><div class="set">${tr ? `<div class="trash-banner">${ic("trash-2", 15)}This file is in the trash. Restore it to use it again.</div>` : ""}<div class="file-preview">${ic(f.icon, 56, "var(--text-tertiary)")}<span>${esc(f.name)}</span></div>
           <div class="box">${row("Owner", `<span style="display:inline-flex;gap:6px;align-items:center">${av(f.owner, 18)}${esc(f.owner)}</span>`)}${row("Folder", path.length ? path.map(p => esc(p.name)).join(" / ") : "–")}${row("Modified", ago(f.modified))}${row("Size", f.size)}${row("Sharing", f.shared ? "Shared with workspace" : "Only you")}</div></div></div>`;
     }
@@ -1376,8 +1539,8 @@
     if (page === "kb") return viewKnowledge(parts[2]);
     if (page === "starred") return viewStarred();
     const list = page === "recent" ? liveFiles().slice().sort((a, b) => ageMin(a.modified) - ageMin(b.modified)).slice(0, 6) : liveFiles();
-    const title = { all: "All files", recent: "Recent" }[page] || "All files";
-    const rows = list.map(f => `<div class="prow frow" data-a="go:files/file/${f.id}" data-drag="file:${f.id}" draggable="true"><span class="fname">${ic(f.icon, 16, "var(--text-secondary)")}<span>${esc(f.name)}</span>${f.starred ? ic("star", 12, "var(--warning)") : ""}</span><span style="display:flex;gap:6px;align-items:center;color:var(--text-secondary)">${av(f.owner, 18)}${esc(f.owner)}</span><span class="mono" style="color:var(--text-tertiary)">${f.modified}</span><span class="mono" style="color:var(--text-tertiary);text-align:right">${f.size}</span><button class="ib sm frow-x" data-a="trash:file|${f.id}" title="Move to trash">${ic("trash-2", 13)}</button></div>`).join("");
+    const title = { all: "Files", recent: "Recent" }[page] || "Files";
+    const rows = list.map(f => `<div class="prow frow" data-a="go:files/file/${f.id}" data-drag="file:${f.id}" draggable="true"><span class="fname">${ic(f.icon, 16, "var(--text-secondary)")}<span>${esc(f.name)}</span>${f.starred ? ic("star", 12, "var(--hl)") : ""}</span><span style="display:flex;gap:6px;align-items:center;color:var(--text-secondary)">${av(f.owner, 18)}${esc(f.owner)}</span><span class="mono" style="color:var(--text-tertiary)">${f.modified}</span><span class="mono" style="color:var(--text-tertiary);text-align:right">${f.size}</span><button class="ib sm frow-x" data-a="trash:file|${f.id}" title="Move to trash">${ic("trash-2", 13)}</button></div>`).join("");
     return header(esc(title), { lead: ic(page === "recent" ? "clock" : "files", 16, "var(--text-secondary)"), count: list.length, actions: `<button class="btn sm primary" data-a="upload">${ic("upload", 13)}Upload</button>` }) +
       (list.length ? `<div class="scroll"><div class="prow frow head"><span>Name</span><span>Owner</span><span>Modified</span><span style="text-align:right">Size</span><span></span></div>${rows}</div>` : emptyState("files", "Nothing here", "Files you upload show up here."));
   }
@@ -1461,12 +1624,12 @@
   }
   function viewTodos() {
     const open = D.todos.filter(t => !t.done), done = D.todos.filter(t => t.done);
-    const row = t => { const pr = prio(t.prio); return `<div class="todo${t.done ? " done" : ""}" data-drag="todo:${t.id}" draggable="true"><button class="todo-ck" data-a="todo:${t.id}" role="checkbox" aria-checked="${!!t.done}" title="${t.done ? "Mark as open" : "Mark as done"}">${t.done ? ic("check", 12) : ""}</button><span class="todo-t" data-a="todo-edit:${t.id}" title="Edit">${esc(t.text)}</span>${pr.id ? `<span title="${pr.name}">${ic(pr.icon, 13, pr.color)}</span>` : ""}${folderChip("todo", t)}${t.dur ? `<span class="mono" style="color:var(--text-tertiary)" title="Duration">${fmtDur(t.dur)}</span>` : ""}${t.due ? `<span class="mono" style="color:${!t.done && dayDiff(t.due) < 0 ? "var(--danger)" : "var(--text-tertiary)"}">${t.due}</span>` : ""}<button class="ib sm todo-x" data-a="imenu:todo|${t.id}" title="More">${ic("ellipsis", 13)}</button></div>`; };
+    const row = t => { const pr = prio(t.prio); return `<div class="todo${t.done ? " done" : ""}${selRow(t.id)}" data-a="todo-edit:${t.id}" data-drag="todo:${t.id}" draggable="true"><button class="todo-ck" data-a="todo:${t.id}" role="checkbox" aria-checked="${!!t.done}" title="${t.done ? "Mark as open" : "Mark as done"}">${t.done ? ic("check", 12) : ""}</button><span class="todo-t" data-tt="${t.id}">${esc(t.text)}</span>${pr.id ? `<span title="${pr.name}">${ic(pr.icon, 13, pr.color)}</span>` : ""}${t.due ? `<span class="mono" style="color:${!t.done && dayDiff(t.due) < 0 ? "var(--danger)" : "var(--text-tertiary)"}">${t.due}</span>` : ""}<button class="ib sm todo-x" data-a="imenu:todo|${t.id}" title="More">${ic("ellipsis", 13)}</button></div>`; };
     return header("ToDos", { lead: ic("list-checks", 16, "var(--text-secondary)"), count: open.length, actions: `<button class="btn sm primary" data-a="newtodo">${ic("plus", 13)}New ToDo</button>` }) +
       `<div class="scroll"><div class="todos">
         <div class="todo add">${ic("plus", 14, "var(--text-tertiary)")}<input id="todo-new" placeholder="Add a to-do…" autocomplete="off"></div>
         ${open.map(row).join("") || `<div class="todo"><span class="todo-t" style="color:var(--text-tertiary)">Nothing left to do</span></div>`}
-        ${done.length ? `<div class="label-mono" style="padding:18px 0 6px">Done · ${done.length}</div>${done.map(row).join("")}` : ""}
+        ${done.length ? `<div class="label-mono" style="padding:18px 0 6px">Done</div>${done.map(row).join("")}` : ""}
       </div></div>`;
   }
   function viewPinned(parts) {
@@ -1494,6 +1657,8 @@
       ${row("Notifications", "Send desktop notifications for mentions.", sw("notifications"))}
       ${row("Weekly digest", "Email a summary every Monday.", sw("digest"))}</div>`;
     else if (page === "billing") body = `<h1>Billing and plans</h1><p class="desc">You are on the ${D.workspace.plan.toLowerCase()} — 14 days left.</p><div class="box">${row("Business", "Unlimited projects, SSO, audit log.", `<span class="badge">Current</span>`)}${row("Seats", Object.keys(D.people).length + " of 10 used", `<button class="btn sm">Manage</button>`)}</div>`;
+    else if (page === "space") { const sp = spaceById(parts[2]); body = sp ? spaceSettings(sp) : emptyState("layers", "Space not found", "It may have been deleted."); }
+    else if (page === "sidebar") body = navSettings();
     else body = emptyState("settings", page[0].toUpperCase() + page.slice(1), "Nothing to configure here yet.");
     return header("Settings", { lead: ic("settings", 16, "var(--text-secondary)") }) + `<div class="scroll"><div class="set">${body}</div></div>`;
   }
@@ -2044,7 +2209,7 @@
     S.cal.folder = d.folder || null; store.set("calFolder", S.cal.folder);
     let taskSnap = null;
     if (d.type === "task") {
-      if (d.allDay) { closeLayer(); openTodoDialog({ due: fmtDay(fromIso(d.date)), folder: d.folder || null }); const t = layer.querySelector("#dtitle"); t.value = d.title || ""; return; }
+      if (d.allDay) { closeLayer(); openTodoDialog({ due: fmtDay(fromIso(d.date)), folder: d.folder || null, name: d.title || "" }); return; }
       // a task at a time: the ToDo plus its time block, which keeps it out of the all-day row
       taskSnap = calSnap(); d.title = (d.title || "").trim() || "Untitled ToDo";
       const t = { id: uid("t"), text: d.title, due: fmtDay(fromIso(d.date)), prio: 0, folder: d.folder || null };
@@ -2262,14 +2427,14 @@
   setInterval(calReminderTick, 30000); setTimeout(calReminderTick, 1500);
   // a new day: reload so every date follows, unless something is being edited
   setInterval(() => { const a = document.activeElement; if (new Date().getDate() !== TODAY.getDate() && !layer && !menuEl && !calPop && !(a && /INPUT|TEXTAREA/.test(a.tagName))) { store.set("data", D); location.reload(); } }, 60000);
-  // the inbox's "Happening now" and "Ended" cards follow the clock while nothing is being edited
+  // the inbox follows the clock while nothing is being edited
   setInterval(() => { const a = document.activeElement; if (S.route === "pin/inbox" && !layer && !menuEl && !(a && /INPUT|TEXTAREA/.test(a.tagName))) render(); }, 60000);
   setInterval(() => document.querySelectorAll(".cal-now").forEach(n => n.style.top = nowMin() / 60 * HOUR + "px"), 60000);
 
   // keyboard shortcuts on the calendar page (Google Calendar's keys); returns true when handled
   function calKey(e) {
     const k = e.key, pk = calPop && calPop.dataset.key, views = { d: "day", w: "week", m: "month", y: "year", s: "schedule", x: "4day" };
-    const act = { t: () => calGoto(TODAY_ISO), j: () => calStep(1), n: () => calStep(1), ArrowRight: () => calStep(1), k: () => calStep(-1), p: () => calStep(-1), ArrowLeft: () => calStep(-1), c: () => openNew(), g: goToDate, "/": () => { const q = document.getElementById("cal-q"); q && q.focus(); } };
+    const act = { t: () => calGoto(TODAY_ISO), j: () => calStep(1), n: () => calStep(1), ArrowRight: () => calStep(1), k: () => calStep(-1), p: () => calStep(-1), ArrowLeft: () => calStep(-1), c: () => openCreate({ t: "event", date: S.cal.date, folder: S.cal.folder || null }), g: goToDate, "/": () => { const q = document.getElementById("cal-q"); q && q.focus(); } };
     if (pk && k === "e") openEditor(pk);
     else if (pk && (k === "Delete" || k === "Backspace")) delOcc(pk);
     else if (views[k]) setView(views[k]);
@@ -2380,7 +2545,7 @@
     else if (ed && id === "ce-start") { const dur = ed.end - ed.start; syncEd(); ed.end = Math.min(1440, ed.start + dur); redrawEd(); }
     else if (ed && id === "ce-date") { const span = ed.endDate ? isoDiff(ed.date, ed.endDate) : 0; syncEd(); if (span) ed.endDate = addIso(ed.date, span); if (ed.rrule && repKey(ed.rrule, ed.date) === "custom" && !S.cal.custom && ed.rrule.days && ed.rrule.days.length === 1) ed.rrule.days = [fromIso(ed.date).getDay()]; redrawEd(); }
     else if (ed && (id === "ce-end" || id === "ce-enddate")) redrawEd();
-    else if (id === "pd-target") { const t = layer && layer.querySelector("#pd-time"); if (t) t.disabled = !e.target.value; }
+    else if (id === "sp-name") { const sp = spaceById(e.target.dataset.sp), v = e.target.value.trim(); if (sp && v && v !== sp.name) { sp.name = v; render(); toast("Space renamed"); } else if (sp) e.target.value = sp.name; }
     else if (id === "calp-dur" || id === "calp-rem") { CP()[id === "calp-dur" ? "duration" : "reminder"] = +e.target.value; save(); }
     else if (id === "calp-ws" || id === "calp-we") { CP()[id === "calp-ws" ? "workStart" : "workEnd"] = inputToMin(e.target.value); render(); }
   });
@@ -2416,7 +2581,7 @@
     "cal-import": () => calImport(),
     "cal-export": () => calExport(),
     "cal-gd": () => { const v = layer.querySelector("#gd-date").value; closeLayer(); if (v) { S.cal.scroll = true; calGoto(v); } },
-    "cal-create": (v, el) => openMenu(el, [{ icon: "calendar-plus", label: "Event", kbd: ["C"], run: () => openNew() }, { icon: "headphones", label: "Focus time", run: () => openNew("focus") }, { icon: "circle", label: "Task (ToDo)", run: () => openNew("task") }]),
+    "cal-create": (v, el) => openMenu(el, [{ icon: "calendar-plus", label: "Event", kbd: ["C"], run: () => openCreate({ t: "event", date: S.cal.date, folder: S.cal.folder || null }) }, { icon: "headphones", label: "Focus time", run: () => openNew("focus") }, { icon: "circle", label: "Task (ToDo)", run: () => openNew("task") }]),
     "cal-vis": (v) => { const c = calOf(v); c.hidden = !c.hidden; render(); },
     "cal-tasks": () => { CP().tasksHidden = !CP().tasksHidden; render(); },
     "cal-add": () => openCalDialog(null),
@@ -2468,17 +2633,31 @@
     "ce-folder": (v, el) => { syncEd(); folderPicker(el, S.cal.ed.d.folder || null, fid => { S.cal.ed.d.folder = fid; redrawEd(); }); },
   };
 
+  // goals moved onto boards: every space with goals gets a board "Goals" with Now, Next and Later, each goal in its old column
+  function initBoards() {
+    D.boards = [];
+    D.spaces.forEach(sp => {
+      const gs = D.horizons.filter(g => g.space === sp.id); if (!gs.length) return;
+      const b = newBoard("goals", sp.id);
+      gs.forEach(g => b.cards.push({ id: uid("bk"), col: b.cols[Math.max(0, GOAL_HS.findIndex(c => c.id === g.h))].id, t: "goal", ref: g.id }));
+    });
+    D.horizons.forEach(g => { delete g.h; });
+    D.trash.forEach(e => { if (e.type === "goal") delete e.item.h; });
+  }
+
   /* ---------- render ---------- */
   function render() {
-    hzPlaceNew();
+    spaceSync(); syncDone();
     document.documentElement.setAttribute("data-theme", S.theme);
-    const parts = S.route.split("/"), prod = /^(pin|folder)$/.test(parts[0]) ? S.curProd : parts[0];
-    const sb = { plan: sidebarPlan, work: sidebarWork, wiki: sidebarWiki, files: sidebarFiles, ai: sidebarAI, settings: sidebarSettings }[prod] || sidebarWork;
-    const view = { pin: viewPinned, folder: p => viewFolder(p[1]), plan: viewPlan, work: viewWork, wiki: viewWiki, files: viewFiles, ai: viewAI, settings: viewSettings }[parts[0]] || viewWork;
+    if (!D.boards) { initBoards(); spaceSync(); }
+    const rm = routeMod(S.route); if (rm && S.space && !modOn(S.space, rm)) S.route = "pin/inbox";
+    // Start is a page of its own over the full width: no rail, no sidebar; settings and every page in a space have both
+    const parts = S.route.split("/"), start = !S.space && parts[0] !== "settings", prod = parts[0] === "settings" ? "settings" : start ? "start" : areaNow();
+    const view = { start: viewStart, pin: viewPinned, folder: p => viewFolder(p[1]), plan: viewPlan, work: viewWork, wiki: viewWiki, files: viewFiles, ai: viewAI, settings: viewSettings }[parts[0]] || viewWork;
     const scrollEl = root.querySelector(".content .scroll"), keep = scrollEl ? scrollEl.scrollTop : 0, sameRoute = root.dataset.route === S.route;
     const oldSb = root.querySelector(".sidebar"), sbKeep = oldSb && oldSb.dataset.prod === prod ? oldSb.scrollTop : 0;
     const folds = {}; root.querySelectorAll("[data-fold]").forEach(el => folds[el.dataset.fold] = el.classList.contains("open") || el.classList.contains("closed"));
-    root.innerHTML = `<div class="app${S.asst.open ? " with-asst" : ""}">${topbar()}${rail()}<div class="frame"><aside class="sidebar${S.collapsed ? " collapsed" : ""}" data-prod="${prod}">${sb()}</aside><main class="content">${view(parts)}</main></div>${S.asst.open ? assistant() : ""}</div>`;
+    root.innerHTML = scoped(() => `<div class="app${start ? " no-rail" : ""}${S.asst.open ? " with-asst" : ""}">${topbar(start)}${start ? "" : rail(prod)}<div class="frame">${start ? "" : `<aside class="sidebar${S.collapsed ? " collapsed" : ""}" data-prod="${prod}">${prod === "settings" ? sidebarSettings() : sidebarArea(prod)}</aside>`}<main class="content">${view(parts)}</main>${panelHtml()}</div>${S.asst.open ? assistant() : ""}</div>`);
     root.dataset.route = S.route;
     root.querySelectorAll("[data-fold]").forEach(el => {
       const cls = el.classList.contains("tree") ? "open" : "closed", now = el.classList.contains(cls), was = folds[el.dataset.fold];
@@ -2490,23 +2669,39 @@
     if (sameRoute) { const s = root.querySelector(".content .scroll"); if (s) s.scrollTop = keep; }
     calAfterRender(); tlAfterRender();
     const log = document.getElementById("chatlog"); if (log) log.scrollTop = log.scrollHeight;
-    const selSticky = root.querySelector(".sticky-card.sel"); if (selSticky && !sameRoute) selSticky.scrollIntoView({ block: "nearest" });
     const alog = document.getElementById("asstlog"); if (alog) alog.scrollTop = alog.scrollHeight;
     store.set("route", S.route); store.set("theme", S.theme); store.set("prod", S.curProd); store.set("openFolders", [...S.openFolders]);
+    store.set("space", S.space); store.set("lastSpace", S.lastSpace); store.set("spaceAt", S.spaceAt); store.set("lastRoutes", S.lastRoutes);
     save();
   }
   function go(route) {
     if (!route) return;
-    if (route === "plan/horizons") route += "/" + D.hzPages[0].id; // the Horizons row opens the first page
+    if (/^plan\/(horizons|goals)/.test(route)) route = "plan/boards"; // Horizons became Goals, Goals became Boards, and stickies are notes now
+    if (route === "settings/spaces") route = "settings/space/" + (S.space || lastSpaceId()); // each space has its own settings page now
+    if (route === "plan/time") route = "plan/time/" + (["entries", "week", "reports"].includes(S.tmTab) ? S.tmTab : "entries"); // Time tracking opens on its last tab
+    if (route.startsWith("plan/time/")) { S.tmTab = route.split("/")[2]; store.set("tmTab", S.tmTab); }
+    if (route.startsWith("work/stickies")) route = "work/notes";
+    if (route === "plan/analytics") route = "start"; // Analytics became the weekly review on Start
     const p = route.split("/")[0];
-    if (p !== "pin" && p !== "folder") { S.curProd = p; S.lastRoute[p] = route; }
-    if (p === "folder") { revealFolder(route.split("/")[1]); if (route !== S.route) S.ftab = "plan"; }
+    // the space of the page: Start is above all spaces, a folder or an element opens in its own space, settings and the
+    // Inbox, Calendar and ToDos keep the current one (on Start they cover every space), any other page needs a space
+    if (p === "start") S.space = null;
+    else if (p !== "settings") { const sp = routeSpace(route); if (sp) S.space = sp; else if (!S.space && p !== "pin") S.space = lastSpaceId(); }
+    if (S.space) S.lastSpace = S.space;
+    const rm = routeMod(route); if (rm && S.space && !modOn(S.space, rm)) return go("pin/inbox");
+    const pg = pageOf(route);
+    if (p === "settings") { if (S.curProd !== "settings") S.prodBack = S.curProd; S.curProd = "settings"; S.lastRoute.settings = route; }
+    else if (S.curProd === "settings") S.curProd = S.prodBack || "plan"; // leaving settings brings back the area from before
+    if (pg && !D.nav.pinned.includes(pg.k)) { S.curProd = pg.area; S.lastRoute[pg.area] = route; } // a pinned page keeps the area you are in
+    if (pg && pg.kids && route !== pg.r) S.openFolders.add("x-" + pg.k); // a sub-page shows inside its page
+    if (S.space && p !== "settings") S.spaceAt[S.space] = route;
+    if (p === "folder") { revealFolder(route.split("/")[1]); if (route !== S.route) S.ftab = "list"; }
     // leaving Notes / Canvas collapses their sidebar branch (caret or a click on the row reopens it)
-    const branches = { "x-notes": "work/notes", "x-canvas": "work/canvas", "x-practice": "wiki/practice", "x-tutor": "wiki/tutor", "x-hz": "plan/horizons" };
     let closed = false;
-    for (const id in branches) if (S.openFolders.has(id) && !(route + "/").startsWith(branches[id] + "/")) { S.openFolders.delete(id); closed = true; }
+    PAGES.filter(x => x.kids).forEach(x => { const id = "x-" + x.k; if (S.openFolders.has(id) && !(route + "/").startsWith(x.r + "/")) { S.openFolders.delete(id); closed = true; } });
     if (closed) store.set("openFolders", [...S.openFolders]);
     if (route === "pin/calendar" && S.route !== route) S.cal.scroll = true;
+    if (route !== S.route) S.panel = null;
     S.route = route; closeMenu(); closeCalPop(true); render();
     if (route === "ai/new") setTimeout(() => { const p = document.getElementById("prompt"); p && p.focus(); });
   }
@@ -2535,7 +2730,7 @@
 
   /* ---------- dialogs ---------- */
   let layer = null;
-  function closeLayer() { if (layer) { layer.remove(); layer = null; } if (hzNew) setTimeout(hzPlaceNew); }
+  function closeLayer() { if (layer) { layer.remove(); layer = null; } }
   function openLayer(html, onMount) {
     closeLayer(); closeMenu(); closeCalPop(true);
     layer = document.createElement("div"); layer.className = "scrim"; layer.innerHTML = html;
@@ -2543,60 +2738,124 @@
     document.body.appendChild(layer); onMount && onMount(layer);
   }
 
-  /* new ToDo dialog: title, due date, priority and folder */
   const fmtDay = d => String(d.getDate()).padStart(2, "0") + " " + MONTHS[d.getMonth()];
   const plusDays = n => { const d = new Date(TODAY); d.setDate(d.getDate() + n); return fmtDay(d); };
-  function draftChips() {
-    const d = S.draft, pr = prio(d.prio), f = folder(d.folder);
-    return `<span class="chip${d.due ? "" : " is-empty"}" data-a="d-due">${ic("calendar", 13)}${d.due || "Due date"}</span>
-      <span class="chip${d.dur ? "" : " is-empty"}" data-a="d-dur">${ic("timer", 13)}${d.dur ? fmtDur(d.dur) : "Duration"}</span>
-      <span class="chip${pr.id ? "" : " is-empty"}" data-a="d-prio">${ic(pr.icon, 13, pr.color)}${pr.id ? pr.name : "Priority"}</span>
-      <span class="chip${f ? "" : " is-empty"}" data-a="d-folder">${f ? folderIcon(f, 13) : ic("folder-plus", 13)}${f ? esc(f.name) : "No folder"}</span>`;
+  /* "New": the one way to make something (key C). Space and folder come filled in from where you are; the type is picked with a
+     click or Alt + 1 to 8, and each type asks only for what it needs */
+  const NEW_TYPES = [["todo", "circle", "ToDo"], ["event", "calendar", "Event"], ["note", "file-text", "Note"], ["goal", "goal", "Goal"], ["deck", "gallery-vertical-end", "Deck"], ["canvas", "layout-dashboard", "Canvas"], ["file", "upload", "File"], ["folder", "folder", "Folder"]];
+  const newTypes = sp => NEW_TYPES.filter(([t]) => !TYPE_MOD[t] || modOn(sp, TYPE_MOD[t]));
+  const NEW_PH = { todo: "What needs to be done?", event: "Event title", note: "Note title", goal: "What do you want to reach?", deck: "Deck name", canvas: "Canvas name (optional)", folder: "Folder name" };
+  // what "New" makes by default on this page
+  const ctxType = () => { const r = S.route; return r.startsWith("work/notes") ? "note" : r.startsWith("work/canvas") ? "canvas" : r === "pin/calendar" ? "event" : r.startsWith("wiki/flashcards") ? "deck" : r.startsWith("files") ? "file" : "todo"; };
+  function openCreate(preset = {}) {
+    const fid = "folder" in preset ? preset.folder || null : ctxFolder(), hour = Math.min(1380, Math.ceil((nowMin() + 1) / 60) * 60);
+    S.draft = Object.assign({ t: ctxType(), name: "", space: S.space || lastSpaceId(), due: null, dur: null, prio: 0, more: false, date: TODAY_ISO, start: minToInput(hour), evdur: CP().duration, body: "", conf: "idea", target: "", cards: "" }, preset, { folder: fid });
+    if (fid && folder(fid)) S.draft.space = folder(fid).space || S.draft.space;
+    const need = TYPE_MOD[S.draft.t]; // a type whose module is off here: on Start the first space that has it, else a ToDo
+    const onBoard = S.route.match(/^plan\/boards\/([^/]+)/), bd = onBoard && board(onBoard[1]); // "New" on a board page puts it on that board
+    if (!("board" in preset) && bd && bd.cols.length) S.draft.board = { b: bd.id, c: bd.cols[0].id };
+    if (need && !modOn(S.draft.space, need)) { const alt = !S.space && !fid && D.spaces.find(sp => sp.mods.includes(need)); if (alt) S.draft.space = alt.id; else S.draft.t = "todo"; }
+    openLayer(createHtml(), focusCreate);
   }
+  const focusCreate = l => { const i = l.querySelector("#dtitle"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } else { const b = l.querySelector('[data-a="create"]'); b && b.focus(); } };
+  function createCrumb() {
+    const d = S.draft, f = folder(d.folder), sp = spaceById(d.space);
+    const spc = D.spaces.length > 1 ? (S.space ? `<span class="nd-c">${sp ? spaceTile(sp, 14) + esc(sp.name) : ""}</span>` : `<button class="nd-c pick" data-a="nd-space" title="Space">${sp ? spaceTile(sp, 14) + esc(sp.name) : "Space"}${ic("chevron-down", 12, "var(--text-tertiary)")}</button>`) + `<span class="crumb-sep">›</span>` : "";
+    return spc + `<button class="nd-c pick" data-a="d-folder" title="${d.t === "folder" ? "Inside folder" : "Folder"}">${f ? folderIcon(f, 13) + esc(f.name) : ic("folder", 13, "var(--text-tertiary)") + (d.t === "folder" ? "Top level" : "No folder")}${ic("chevron-down", 12, "var(--text-tertiary)")}</button>`;
+  }
+  function createBody() {
+    const d = S.draft, pr = prio(d.prio);
+    const chip = (act, icon, text, set, color) => `<span class="chip${set ? "" : " is-empty"}" data-a="${act}">${ic(icon, 13, color)}${text}</span>`;
+    const at = modOn(d.space, "boards") && draftBoard(d), bchip = at || d.t === "goal" && modOn(d.space, "boards") ? chip("nd-board", "square-kanban", esc(boardLabel(at)), !!at) : "";
+    if (d.t === "todo") return `<div class="nd-chips">${bchip}${chip("d-due", "calendar", d.due || "Due date", d.due)}${chip("d-dur", "timer", d.dur ? fmtDur(d.dur) : "Duration", d.dur)}${chip("d-prio", pr.icon, pr.id ? pr.name : "Priority", pr.id, pr.color)}</div>`;
+    if (d.t === "event") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<div class="nd-chips"><input class="input nd-in" id="nd-date" type="date" value="${d.date}" aria-label="Day"><input class="input nd-in" id="nd-start" type="time" step="300" value="${d.start}" aria-label="Start time">${chip("nd-evdur", "timer", fmtDur(d.evdur), true)}</div><p class="nd-note">Leave the time empty for an all-day event.</p>`;
+    if (d.t === "note") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<textarea id="nd-body" class="fd-desc nd-text" rows="4" placeholder="Write something… (optional)">${esc(d.body)}</textarea>`;
+    if (d.t === "goal") { const st = goalSt(d); return `<div class="nd-chips">${bchip}${chip("nd-conf", st[2], st[1], d.conf !== "idea", GOAL_C[d.conf])}<label class="nd-lbl nd-sep" for="nd-target">${ic("target", 13)}Target</label><input class="input nd-in" id="nd-target" type="date" value="${d.target}" title="Target date (optional)"></div>`; }
+    if (d.t === "deck") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<textarea id="nd-cards" class="fd-desc nd-text" rows="5" placeholder="One card per line: question | answer">${esc(d.cards)}</textarea>`;
+    if (d.t === "canvas") return `<p class="nd-note">A free-form board for cards. It opens right after.</p>`;
+    if (d.t === "file") return `<p class="nd-note">Pick one or more files from your computer${d.folder ? " for " + esc(folderName(d.folder)) : ""}.</p>`;
+    if (d.t === "folder") return !modOn(d.space, "projects") ? "" : `<div class="nd-chips"><label class="nd-lbl" for="nd-target">${ic("target", 13)}Target date</label><input class="input nd-in" id="nd-target" type="date" value="${d.target}"></div><p class="nd-note">Optional: a folder with a target date is a project, with a countdown and its progress.</p>`;
+    return "";
+  }
+  function createHtml() {
+    const d = S.draft, types = newTypes(d.space); if (!types.some(x => x[0] === d.t)) d.t = "todo";
+    const T = types.find(x => x[0] === d.t), file = d.t === "file", what = d.t === "todo" ? "ToDo" : T[2].toLowerCase();
+    return `<div class="dialog nd" role="dialog" aria-modal="true" aria-label="New">
+      <div class="dh"><span class="nd-crumb">${createCrumb()}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
+      <div class="nd-types" role="radiogroup" aria-label="Type">${types.map(([t, icon, label], n) => `<button class="nd-type${d.t === t ? " on" : ""}" role="radio" aria-checked="${d.t === t}" data-a="nd-type:${t}" title="${label}  ·  Alt ${n + 1}">${ic(icon, 14)}${label}</button>`).join("")}</div>
+      <div class="db">${file ? "" : `<input class="big" id="dtitle" placeholder="${NEW_PH[d.t]}" autocomplete="off" value="${esc(d.name)}">`}${createBody()}</div>
+      <div class="df">${d.t === "event" ? `<button class="btn sm" data-a="nd-evmore">More options…</button>` : ""}${d.t === "todo" ? `<span class="nd-more"><button class="switch${d.more ? " on" : ""}" data-a="d-more" role="switch" aria-checked="${!!d.more}"></button>Create more</span>` : ""}<span style="flex:1"></span>
+        <button class="btn primary" data-a="create">${file ? "Choose files…" : "Create " + what + " " + kbd([MOD, "⏎"])}</button></div></div>`;
+  }
+  function syncCreate() {
+    const d = S.draft, v = id => { const el = layer && layer.querySelector("#" + id); return el ? el.value : null; };
+    d.name = v("dtitle") ?? d.name; d.date = v("nd-date") ?? d.date; d.start = v("nd-start") ?? d.start; d.body = v("nd-body") ?? d.body; d.target = v("nd-target") ?? d.target; d.cards = v("nd-cards") ?? d.cards;
+  }
+  // redraw after a change, keeping the field that had the focus
   function refreshDraftChips() {
-    const c = layer && layer.querySelector("#dchips"); if (c) c.innerHTML = draftChips();
-    const pc = layer && layer.querySelector("#dcrumb"); if (pc) pc.innerHTML = draftCrumb();
+    if (!layer || !S.draft || !layer.querySelector(".nd")) return;
+    syncCreate(); const was = document.activeElement && layer.contains(document.activeElement) && document.activeElement.id;
+    layer.innerHTML = createHtml(); layer.firstElementChild.style.animation = "none";
+    const el = was && layer.querySelector("#" + was);
+    if (el) { el.focus(); if (el.type === "text") el.setSelectionRange(el.value.length, el.value.length); } else focusCreate(layer);
   }
-  const draftCrumb = () => { const f = folder(S.draft.folder); return f ? folderIcon(f, 13) + esc(f.name) : ic("list-checks", 13) + "ToDos"; };
-  // new ToDo, or (with editId) the same dialog filled with an existing ToDo to change any of its fields
-  function openTodoDialog(preset = {}, editId) {
-    const t = editId && todo(editId); if (editId && !t) return;
-    S.draft = t ? { id: t.id, text: t.text, due: t.due || null, dur: t.dur || null, prio: t.prio || 0, folder: t.folder || null, more: false } : Object.assign({ due: null, dur: null, prio: 0, folder: null, more: false }, preset);
-    openLayer(`<div class="dialog" role="dialog" aria-modal="true">
-      <div class="dh"><span class="pill-crumb" id="dcrumb">${draftCrumb()}</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">${t ? "Edit ToDo" : "New ToDo"}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
-      <div class="db"><input class="big" id="dtitle" placeholder="What needs to be done?" autocomplete="off" value="${t ? esc(t.text) : ""}">
-        <div id="dchips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${draftChips()}</div></div>
-      <div class="df">${t ? `<button class="btn" data-a="todo-done:${t.id}">${ic(t.done ? "circle" : "circle-check", 14)}${t.done ? "Mark as open" : "Mark as done"}</button>` : `<span style="display:flex;align-items:center;gap:8px;color:var(--text-secondary);font:var(--type-small)"><button class="switch" data-a="d-more" role="switch"></button>Create more</span>`}<span style="flex:1"></span>
-        ${t ? `<button class="btn" data-a="close">Cancel</button>` : ""}<button class="btn primary" data-a="create">${t ? "Save" : "Create ToDo"} ${kbd([MOD, "⏎"])}</button></div></div>`,
-      l => { const i = l.querySelector("#dtitle"); i.focus(); if (t) i.setSelectionRange(i.value.length, i.value.length); });
-  }
+  const setCreateType = t => { if (!S.draft) return; syncCreate(); S.draft.t = t; refreshDraftChips(); };
   function submitCreate() {
-    const d = S.draft, input = layer.querySelector("#dtitle"), text = input.value.trim();
-    if (!text) { input.focus(); return; }
-    if (d.id) { // editing: every field from the dialog; calendar blocks of this ToDo keep its title
-      const t = todo(d.id); if (!t) { closeLayer(); return; }
-      Object.assign(t, { text, due: d.due || undefined, dur: d.dur || undefined, prio: d.prio, folder: d.folder });
-      D.events.forEach(e => { if (e.todo === t.id) e.title = text; });
-      if (d.folder) revealFolder(d.folder);
-      closeLayer(); render(); toast("ToDo saved"); return;
+    syncCreate();
+    const d = S.draft, name = (d.name || "").trim(), fid = d.folder || null, sp = fid ? (folder(fid) || {}).space : d.space, title = layer.querySelector("#dtitle");
+    const put = x => { if (!fid && sp) x.space = sp; if (fid) revealFolder(fid); return x; };
+    const at = modOn(sp, "boards") ? draftBoard(Object.assign({}, d, { space: sp })) : null, onBoard = (t, id) => { if (at && ["todo", "event", "note", "goal", "deck", "file"].includes(t)) putOnBoard(at, t, id, sp); };
+    const done = () => { S.draft = null; closeLayer(); };
+    if (d.t === "file") { done(); return pickFiles(fid, ids => ids.forEach(id => { const f = find("file", id); if (f) { put(f); onBoard("file", id); } })); }
+    if (!name && d.t !== "canvas") { title && title.focus(); return; }
+    if (d.t === "todo") {
+      const t = put({ id: uid("t"), text: name, due: d.due || undefined, dur: d.dur || undefined, prio: d.prio || 0, folder: fid }); D.todos.unshift(t); onBoard("todo", t.id);
+      toast("ToDo created" + (fid ? " in " + folderName(fid) : ""));
+      if (d.more) { d.name = ""; render(); if (title) { title.value = ""; title.focus(); } return; }
+    } else if (d.t === "event") {
+      const s = d.start ? inputToMin(d.start) : null, all = s == null;
+      const ev = newEvent({ type: "event", date: d.date || TODAY_ISO, start: all ? 0 : s, end: all ? 0 : Math.min(1440, s + (d.evdur || CP().duration)), allDay: all }, name);
+      if (all) { delete ev.start; delete ev.end; }
+      if (fid) ev.folder = fid;
+      D.events.push(put(ev)); onBoard("event", ev.id); toast("Event created");
+    } else if (d.t === "note") {
+      const id = uid("n"); D.notes.unshift(put({ id, title: name, body: (d.body || "").trim(), labels: [], updated: "now", folder: fid }));
+      onBoard("note", id); done(); if (at) { render(); return toast("Note created"); } S.openFolders.add("x-notes"); return go("work/notes/" + id);
+    } else if (d.t === "canvas") {
+      const id = uid("b"); D.canvases.push(put({ id, name: name || "Untitled canvas", items: [], updated: "now", folder: fid }));
+      done(); S.openFolders.add("x-canvas"); return go("work/canvas/" + id);
+    } else if (d.t === "goal") {
+      const g = put({ id: uid("g"), title: name, conf: d.conf || "idea", steps: [], folder: fid });
+      if (d.target) g.target = d.target;
+      D.horizons.push(g); onBoard("goal", g.id); toast(at ? "Goal created on " + boardLabel(at).replace("New board ", "") : "Goal created");
+    } else if (d.t === "deck") {
+      const cards = (d.cards || "").split("\n").map(s => s.split("|").map(p => p.trim())).filter(([q, a]) => q && a).map(([q, a]) => ({ q, a }));
+      if (!cards.length) { const c = layer.querySelector("#nd-cards"), fromTitle = document.activeElement === title; c && c.focus(); if (!fromTitle) toast("Add at least one card: question | answer"); return; }
+      const k = put({ id: uid("d"), name, last: "now", folder: fid, cards, sessions: [], sr: { on: false, every: 2, next: addIso(TODAY_ISO, 2) } }); D.decks.unshift(k); onBoard("deck", k.id); toast("Deck created");
+    } else if (d.t === "folder") {
+      const proj = d.target && modOn(sp, "projects");
+      const f = { id: uid("f"), name, parent: fid, icon: proj ? "folder-kanban" : "folder", color: "", desc: "" };
+      if (!fid && sp) f.space = sp;
+      if (proj) f.project = { target: fmtDay(fromIso(d.target)), start: TODAY_ISO };
+      D.folders.push(f); done(); revealFolder(f.id); toast(f.project ? "Project created" : "Folder created");
+      return go("folder/" + f.id);
     }
-    D.todos.unshift({ id: uid("t"), text, due: d.due, dur: d.dur || undefined, prio: d.prio, folder: d.folder });
-    if (d.folder) revealFolder(d.folder);
-    toast("ToDo created" + (d.folder ? " in " + folderName(d.folder) : ""));
-    if (d.more) { input.value = ""; input.focus(); render(); }
-    else { closeLayer(); render(); }
+    done(); render();
   }
+  // a ToDo from anywhere (the calendar's all-day task, the palette): "New" with ToDo picked
+  const openTodoDialog = (preset = {}) => openCreate(Object.assign({ t: "todo" }, preset));
 
   /* folder picker: the whole tree, indented; disabled ids (a folder itself and its children) are left out */
+  // in a space: its own folders; on Start: every space's, each under its name
   function folderPicker(el, cur, onPick, exclude = []) {
-    const skip = new Set(exclude), rows = [];
-    const walk = (pid, depth) => kids(pid).forEach(f => { if (skip.has(f.id)) return; rows.push({ lead: `<span style="display:inline-flex;align-items:center;margin-left:${Math.min(depth, 6) * 14}px">${folderIcon(f, 15)}</span>`, label: f.name, check: cur === f.id, run: () => onPick(f.id) }); walk(f.id, depth + 1); });
-    walk(null, 0);
+    const skip = new Set(exclude), rows = [], heads = !S.space && D.spaces.length > 1;
+    const walk = (list, depth) => list.forEach(f => { if (skip.has(f.id)) return; rows.push({ lead: `<span style="display:inline-flex;align-items:center;margin-left:${Math.min(depth, 6) * 14}px">${folderIcon(f, 15)}</span>`, label: f.name, check: cur === f.id, run: () => onPick(f.id) }); walk(kids(f.id), depth + 1); });
+    (S.space ? [S.space] : D.spaces.map(s => s.id)).forEach(sp => { const top = roots(sp).filter(f => !skip.has(f.id)); if (heads && top.length) rows.push({ head: spaceById(sp).name }); walk(top, 0); });
     openMenu(el, [{ icon: "folder-x", label: "No folder", check: !cur, run: () => onPick(null) }, "-"].concat(rows.length ? rows : [{ icon: "folder", label: "No folders yet" }]));
   }
   // move any element into a folder (or out of all folders)
   function moveItem(t, id, fid) {
-    const x = hzFind(t, id); if (!x || (x.folder || null) === fid) return;
+    const x = find(t, id); if (!x || (x.folder || null) === fid) return;
     x.folder = fid; if ("updated" in x) x.updated = "now";
     if (fid) revealFolder(fid);
     render(); toast(fid ? "Moved to " + folderName(fid) : "Removed from folder");
@@ -2609,13 +2868,6 @@
   }
   // trash: elements leave their list and wait in D.trash until restored or purged
   function trashItem(t, id) {
-    // a horizon page takes its goals along and keeps its other cards until it is restored
-    if (t === "hzpage") {
-      if (D.hzPages.length < 2) return toast("Keep at least one horizon page");
-      const p = find(t, id); if (!p) return;
-      D.horizons.filter(g => g.page === id).forEach(g => trashItem("goal", g.id));
-      p.cards = D.hzRefs.filter(r => r.page === id); D.hzRefs = D.hzRefs.filter(r => r.page !== id);
-    }
     const list = TYPES[t].list(), n = list.findIndex(x => x.id === id); if (n < 0) return;
     const [x] = list.splice(n, 1);
     D.trash.unshift({ type: t, item: x, at: "now" });
@@ -2626,11 +2878,7 @@
     const e = D.trash[n]; if (!e) return;
     D.trash.splice(n, 1);
     if (e.item.folder && !folder(e.item.folder)) e.item.folder = null;
-    if (e.type === "goal") { const p = hzPage(e.item.page); e.item.page = p.id; e.item.h = hzCol(e.item).id; } // its page or column may be gone
-    if (e.type === "hzpage") {
-      D.hzPages.push(e.item); D.hzRefs.push(...(e.item.cards || [])); delete e.item.cards;
-      D.trash.filter(g => g.type === "goal" && g.item.page === e.item.id).forEach(g => restoreTrash(D.trash.indexOf(g)));
-    } else TYPES[e.type].list().unshift(e.item);
+    TYPES[e.type].list().unshift(e.item);
     toast(TYPES[e.type].name(e.item) + " restored");
   }
   // the same "…" / right-click menu for every element
@@ -2640,29 +2888,103 @@
     openMenu(el, [
       ...(t === "todo" ? todoMenuItems(el, x) : [{ icon: T.icon(x), label: "Open", run: () => openItem(t, id) }]),
       { icon: "folder-input", label: "Move to folder…", run: () => folderPicker(el, x.folder || null, fid => moveItem(t, id, fid)) },
-      { icon: "star", color: x.starred ? "var(--warning)" : "", label: x.starred ? "Unstar" : "Star", run: () => { x.starred = !x.starred; render(); } },
+      ...(D.spaces.length > 1 ? [{ icon: "layers", label: "Move to space…", run: () => spacePicker(el, x.space, sp => moveToSpace(t, id, sp)) }] : []),
+      { icon: "star", color: x.starred ? "var(--hl)" : "", label: x.starred ? "Unstar" : "Star", run: () => { x.starred = !x.starred; render(); } },
       ...(t === "todo" ? [{ icon: x.done ? "circle" : "circle-check", label: x.done ? "Mark as open" : "Mark as done", run: () => { x.done = !x.done; render(); } }] : []),
       ...(t === "deck" ? [{ icon: "repeat", label: "Review schedule  ·  " + srLabel(x) + "…", run: () => deckSrMenu(el, x) }] : []),
       "-",
-      { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => { const here = S.route === T.route(x) && T.fam === "content"; trashItem(t, id); here ? go(t === "note" ? "work/notes" : t === "canvas" ? "work/canvas" : t === "chat" ? "ai/new" : t === "file" ? "files/trash" : S.lastRoute[S.curProd]) : render(); } },
+      { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => { const here = S.route === T.route(x) && T.fam === "content"; trashItem(t, id); here ? go(t === "note" ? "work/notes" : t === "canvas" ? "work/canvas" : t === "chat" ? "ai/new" : t === "file" ? "files/trash" : S.lastRoute[S.curProd] || "pin/inbox") : render(); } },
     ]);
   }
-  // ToDo menu: the dialog for everything, plus each field on its own
+  // a ToDo's fields one at a time, as menus: the row menu and the details panel share them
+  const todoSet = (x, k, v) => { if (v == null) delete x[k]; else x[k] = v; render(); };
+  const todoDueMenu = (el, x) => openMenu(el, [["Today", 0], ["Tomorrow", 1], ["In 3 days", 3], ["Next week", 7]].map(([l, n]) => ({ icon: "calendar", label: l + "  ·  " + plusDays(n), check: x.due === plusDays(n), run: () => todoSet(x, "due", plusDays(n)) })).concat(["-", { icon: "calendar-x", label: "No date", check: !x.due, run: () => todoSet(x, "due", null) }]));
+  const todoDurMenu = (el, x) => openMenu(el, DUR_OPTS.map(m => ({ icon: "timer", label: fmtDur(m), check: x.dur === m, run: () => todoSet(x, "dur", m) })).concat(["-", { icon: "timer-off", label: "No duration", check: !x.dur, run: () => todoSet(x, "dur", null) }]));
+  const todoPrioMenu = (el, x) => openMenu(el, D.priorities.map(p => ({ icon: p.icon, color: p.color, label: p.name, check: (x.prio || 0) === p.id, run: () => todoSet(x, "prio", p.id) })));
+  const todoTiming = x => D.timer.running && D.timer.todo === x.id;
+  function todoTimer(x) {
+    if (todoTiming(x)) return tmStop();
+    if (D.timer.running) tmStop();
+    Object.assign(D.timer, { note: "", todo: x.id, folder: x.folder || null }); tmStart(); toast("Timer started on " + x.text);
+  }
   function todoMenuItems(el, x) {
-    const set = (k, v) => { if (v == null) delete x[k]; else x[k] = v; render(); };
     return [
-      { icon: "play", label: "Start timer", run: () => { if (D.timer.running) tmStop(); Object.assign(D.timer, { note: "", todo: x.id, folder: x.folder || null }); tmStart(); toast("Timer started on " + x.text); } },
-      { icon: "pencil", label: "Edit…", run: () => openTodoDialog({}, x.id) },
-      { icon: "calendar", label: "Due date" + (x.due ? "  ·  " + x.due : "") + "…", run: () => openMenu(el, [["Today", 0], ["Tomorrow", 1], ["In 3 days", 3], ["Next week", 7]].map(([l, n]) => ({ icon: "calendar", label: l + "  ·  " + plusDays(n), check: x.due === plusDays(n), run: () => set("due", plusDays(n)) })).concat(["-", { icon: "calendar-x", label: "No date", check: !x.due, run: () => set("due", null) }])) },
-      { icon: "timer", label: "Duration" + (x.dur ? "  ·  " + fmtDur(x.dur) : "") + "…", run: () => openMenu(el, DUR_OPTS.map(m => ({ icon: "timer", label: fmtDur(m), check: x.dur === m, run: () => set("dur", m) })).concat(["-", { icon: "timer-off", label: "No duration", check: !x.dur, run: () => set("dur", null) }])) },
-      { icon: prio(x.prio).icon, color: prio(x.prio).color, label: "Priority" + (prio(x.prio).id ? "  ·  " + prio(x.prio).name : "") + "…", run: () => openMenu(el, D.priorities.map(p => ({ icon: p.icon, color: p.color, label: p.name, check: (x.prio || 0) === p.id, run: () => set("prio", p.id) }))) },
+      { icon: "panel-right", label: "Open details", run: () => openPanel("todo", x.id) },
+      ...(modOn(x.space, "time") || todoTiming(x) ? [{ icon: todoTiming(x) ? "square" : "play", label: todoTiming(x) ? "Stop timer" : "Start timer", run: () => todoTimer(x) }] : []),
+      { icon: "calendar", label: "Due date" + (x.due ? "  ·  " + x.due : "") + "…", run: () => todoDueMenu(el, x) },
+      { icon: "timer", label: "Duration" + (x.dur ? "  ·  " + fmtDur(x.dur) : "") + "…", run: () => todoDurMenu(el, x) },
+      { icon: prio(x.prio).icon, color: prio(x.prio).color, label: "Priority" + (prio(x.prio).id ? "  ·  " + prio(x.prio).name : "") + "…", run: () => todoPrioMenu(el, x) },
     ];
+  }
+
+  /* ---------- details panel: a click on a ToDo shows all its properties on the right, each one changes right there ---------- */
+  function openPanel(t, id) { if (!find(t, id)) return; S.panel = { t, id }; closeMenu(); render(); setTimeout(() => { const p = document.querySelector(".dp"); p && p.focus({ preventScroll: true }); }); }
+  function closePanel() { if (!S.panel) return; S.panel = null; render(); }
+  const selRow = (id, t = "todo") => S.panel && S.panel.t === t && S.panel.id === id ? " is-sel" : "";
+  // a goal in the details panel: title and description, status, horizon, target date, folder, then its milestones
+  function goalPanel(g) {
+    const st = goalSt(g), f = folder(g.folder), sp = spaceById(g.space), at = goalPlace(g), pct = goalPct(g), steps = g.steps || [], c = GOAL_C[g.conf] || GOAL_C.idea;
+    const prop = (label, act, lead, text, set) => `<div class="dp-k">${label}</div><button class="dp-v${set ? "" : " unset"}" data-a="${act}">${lead}<span>${text}</span></button>`;
+    const crumb = (sp && D.spaces.length > 1 ? spaceTile(sp, 16) + `<span>${esc(sp.name)}</span><span class="crumb-sep">›</span>` : "") + (at ? ic("square-kanban", 14) + `<span>${esc(at.b.name)}</span>` : ic("goal", 14) + "<span>Goal</span>");
+    const step = s => `<div class="gs${s.done ? " done" : ""}"><button class="todo-ck${s.done ? " on" : ""}" data-a="gs-done:${g.id}|${s.id}" role="checkbox" aria-checked="${!!s.done}" title="${s.done ? "Mark as open" : "Mark as reached"}">${s.done ? ic("check", 11) : ""}</button>
+      <div class="gs-t editable" contenteditable="true" data-edit="goal-step:${g.id}:${s.id}" data-ph="Milestone" spellcheck="false">${esc(s.text)}</div><button class="ib sm gs-x" data-a="gs-del:${g.id}|${s.id}" title="Remove milestone">${ic("x", 13)}</button></div>`;
+    return `<aside class="dp" tabindex="-1" aria-label="Goal details">
+      <div class="dp-h"><span class="dp-crumb">${crumb}</span><span class="spacer"></span>
+        <button class="ib sm" data-a="imenu:goal|${g.id}" title="More">${ic("ellipsis", 14)}</button><button class="ib sm" data-a="dp-close" title="Close  Esc">${ic("x", 14)}</button></div>
+      <div class="dp-b">
+        <div class="dp-top"><span class="dp-glyph">${ic(st[2], 18, c)}</span>
+          <div class="dp-title editable" contenteditable="true" data-edit="goal-title:${g.id}" data-ph="Goal title" spellcheck="false">${esc(g.title)}</div></div>
+        <div class="dp-desc editable" contenteditable="true" data-edit="goal-desc:${g.id}" data-ph="Add a description…">${esc(g.desc || "")}</div>
+        <div class="dp-props">
+          ${prop("Status", "dg-set:conf", ic(st[2], 14, c), st[1], g.conf !== "idea")}
+          ${modOn(g.space, "boards") ? prop("Board", "dg-set:board", ic("square-kanban", 14, "var(--text-secondary)"), at ? `${esc(at.b.name)}${at.c ? ` <span class="dp-dim">· ${esc(at.c.name)}</span>` : ""}` : "Not on a board", !!at) : ""}
+          <div class="dp-k">Target date</div><label class="dp-v${g.target ? "" : " unset"}">${ic("flag", 14, "var(--text-secondary)")}<input type="date" class="dp-date" data-goal-target="${g.id}" value="${g.target || ""}" aria-label="Target date"></label>
+          ${prop("Folder", "dg-set:folder", f ? folderIcon(f, 14) : ic("folder", 14, "var(--text-secondary)"), f ? esc(f.name) : "No folder", f)}
+          ${D.spaces.length > 1 ? prop("Space", "dg-set:space", sp ? spaceTile(sp, 14) : ic("layers", 14), sp ? esc(sp.name) : "No space", sp) : ""}
+        </div>
+        <div class="dp-sec gs-head"><span>Milestones</span>${pct != null ? `<span class="gs-prog"><span class="bar"><span style="width:${pct}%"></span></span>${steps.filter(s => s.done).length} of ${steps.length}</span>` : ""}</div>
+        ${steps.map(step).join("")}
+        <div class="gs gs-add">${ic("plus", 14, "var(--text-tertiary)")}<input id="gs-new" data-goal="${g.id}" placeholder="Add a milestone…" autocomplete="off"></div>
+      </div>
+      <div class="dp-f"><span class="spacer"></span><button class="ib sm dp-del" data-a="dg-trash" title="Move to trash">${ic("trash-2", 14)}</button></div>
+    </aside>`;
+  }
+  function panelHtml() {
+    const p = S.panel, x = p && ["todo", "goal"].includes(p.t) && find(p.t, p.id);
+    if (!x) { S.panel = null; return ""; }
+    if (p.t === "goal") return goalPanel(x);
+    const pr = prio(x.prio), f = folder(x.folder), sp = spaceById(x.space), dd = x.due ? dayDiff(x.due) : null, late = !x.done && dd != null && dd < 0;
+    const prop = (label, act, lead, text, set, extra = "") => `<div class="dp-k">${label}</div><button class="dp-v${set ? "" : " unset"}" data-a="${act}"${extra}>${lead}<span>${text}</span></button>`;
+    const blocks = D.events.filter(e => e.todo === x.id).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.start || 0) - (b.start || 0));
+    const tracked = D.timeLog.filter(e => e.todo === x.id).reduce((s, e) => s + e.min, 0);
+    const crumb = (sp && D.spaces.length > 1 ? spaceTile(sp, 16) + `<span>${esc(sp.name)}</span><span class="crumb-sep">›</span>` : "") + (f ? folderIcon(f, 14) + `<span>${esc(f.name)}</span>` : ic("list-checks", 14) + "<span>ToDos</span>");
+    return `<aside class="dp" tabindex="-1" aria-label="ToDo details">
+      <div class="dp-h"><span class="dp-crumb">${crumb}</span><span class="spacer"></span>
+        <button class="ib sm" data-a="imenu:todo|${x.id}" title="More">${ic("ellipsis", 14)}</button><button class="ib sm" data-a="dp-close" title="Close  Esc">${ic("x", 14)}</button></div>
+      <div class="dp-b">
+        <div class="dp-top"><button class="todo-ck${x.done ? " on" : ""}" data-a="todo:${x.id}" role="checkbox" aria-checked="${!!x.done}" title="${x.done ? "Mark as open" : "Mark as done"}">${x.done ? ic("check", 12) : ""}</button>
+          <div class="dp-title editable${x.done ? " is-done" : ""}" contenteditable="true" data-edit="todo-text:${x.id}" data-ph="ToDo title" spellcheck="false">${esc(x.text)}</div></div>
+        <div class="dp-props">
+          ${prop("Status", "todo:" + x.id, ic(x.done ? "circle-check" : "circle", 14, x.done ? "var(--hl)" : "var(--text-secondary)"), x.done ? "Done" : "Open", true)}
+          ${prop("Priority", "dp-set:prio", ic(pr.icon, 14, pr.color), pr.id ? pr.name : "Set priority", pr.id)}
+          ${prop("Due date", "dp-set:due", ic("calendar", 14, late ? "var(--danger)" : "var(--text-secondary)"), x.due ? (late ? `<span style="color:var(--danger)">${fmtShort(dueIso(x))} · overdue</span>` : dueText(x) + (dd > 1 ? " · " + fmtShort(dueIso(x)) : "")) : "Set due date", x.due)}
+          ${prop("Duration", "dp-set:dur", ic("timer", 14, "var(--text-secondary)"), x.dur ? fmtDur(x.dur) : "Set duration", x.dur)}
+          ${prop("Folder", "dp-set:folder", f ? folderIcon(f, 14) : ic("folder", 14, "var(--text-secondary)"), f ? esc(f.name) : "No folder", f)}
+          ${D.spaces.length > 1 ? prop("Space", "dp-set:space", sp ? spaceTile(sp, 14) : ic("layers", 14), sp ? esc(sp.name) : "No space", sp) : ""}
+        </div>
+        ${blocks.length ? `<div class="dp-sec">In the calendar</div>${blocks.map(e => `<div class="dp-line">${ic("calendar-clock", 14, "var(--text-tertiary)")}<span>${fmtShort(e.date)}${e.allDay ? "" : " · " + fmtT(e.start) + " – " + fmtT(e.end)}</span></div>`).join("")}` : ""}
+        ${tracked ? `<div class="dp-sec">Tracked time</div><div class="dp-line">${ic("timer", 14, "var(--text-tertiary)")}<span>${tmDur(tracked)}</span></div>` : ""}
+      </div>
+      <div class="dp-f">${modOn(x.space, "time") || todoTiming(x) ? `<button class="btn sm" data-a="dp-timer">${ic(todoTiming(x) ? "square" : "play", 13)}${todoTiming(x) ? "Stop timer" : "Start timer"}</button>` : ""}<span class="spacer"></span>
+        <button class="ib sm dp-del" data-a="dp-trash" title="Move to trash">${ic("trash-2", 14)}</button></div>
+    </aside>`;
   }
   function openItem(t, id) {
     if (t === "deck") return A.study(id);
     const x = find(t, id); if (!x) return;
     if (t === "event") return openEditor(null, JSON.parse(JSON.stringify(x)));
-    if (t === "goal") return openPlanDialog(t, {}, id);
+    if (t === "goal") return openPanel(t, id);
+    if (t === "todo") return openPanel(t, id);
     go(TYPES[t].route(x));
   }
 
@@ -2707,95 +3029,103 @@
     confirmDelete("Delete tracked time?", `${tmDur(e.min)} on ${fmtShort(e.date)} will be removed permanently. This can’t be undone.`, () => { D.timeLog.splice(D.timeLog.indexOf(e), 1); render(); toast("Tracked time deleted"); });
   }
 
-  /* goal dialog: new, or (with editId) the same dialog filled with an existing goal */
-  const PD_SEGS = { conf: [["on", "On track"], ["risk", "At risk"], ["idea", "Idea"]] };
-  function openPlanDialog(t, preset = {}, editId) {
-    const x = editId && find(t, editId); if (editId && !x) return;
-    S.pdraft = Object.assign({ t, name: "", desc: "", page: curHzPage().id, h: null, conf: "on", folder: null, target: "" }, preset, x ? { id: x.id, name: x.title, desc: x.desc || "", page: x.page, h: x.h, conf: x.conf, folder: x.folder || null, target: x.target || preset.target || "", targetTime: x.targetTime || "" } : {});
-    const d = S.pdraft; d.page = hzPage(d.page).id; d.h = hzCol(d).id;
-    openLayer(planDialogHtml(), l => { const n = l.querySelector("#pd-name"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
-  }
-  function planDialogHtml() {
-    const d = S.pdraft, f = folder(d.folder), T = TYPES[d.t], isNew = !d.id;
-    const field = (icon, body) => `<div class="ce-f">${ic(icon, 16, "var(--text-tertiary)")}<div class="ce-fb">${body}</div></div>`;
-    const seg = k => `<div class="seg">${PD_SEGS[k].map(([v, l]) => `<button class="${d[k] === v ? "on" : ""}" data-a="pd-set:${k}|${v}">${l}</button>`).join("")}</div>`;
-    // goals: page (only once there is more than one) and that page's own columns
-    const pg = hzPage(d.page);
-    const body = (D.hzPages.length > 1 ? field("columns-3", `<span class="chip" data-a="pd-page" title="Horizon page">${ic("telescope", 13)}${esc(pg.name || "Untitled")}${ic("chevron-down", 12)}</span>`) : "")
-        + field("telescope", `<div class="seg hz-seg">${pg.cols.map(c => `<button class="${d.h === c.id ? "on" : ""}" data-a="pd-set:h|${c.id}">${esc(c.name || "Untitled")}</button>`).join("")}</div>`) + field("activity", seg("conf"))
-        + field("flag", `<div class="ce-when"><input class="input ce-date" id="pd-target" type="date" value="${d.target || ""}" aria-label="Target day"><input class="input ce-time" id="pd-time" type="time" step="60" value="${d.targetTime || ""}" aria-label="Target time"${d.target ? "" : " disabled"}><span class="pd-hint">${d.target ? "Target day and optional time · shown on the timeline of " + (f ? esc(f.name) : "“No folder”") : "Target (optional) · puts the goal on its folder's timeline"}</span></div>`);
-    return `<div class="dialog" role="dialog" aria-modal="true">
-      <div class="dh"><span class="pill-crumb">${f ? folderIcon(f, 13) + esc(f.name) : ic("telescope", 13) + esc(pg.name || "Untitled")}</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">${isNew ? "New" : "Edit"} ${T.label.toLowerCase()}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
-      <div class="db"><input class="big" id="pd-name" placeholder="What do you want to reach?" value="${esc(d.name)}" autocomplete="off">
-        <textarea id="pd-desc" class="fd-desc" placeholder="Add a description…">${esc(d.desc || "")}</textarea>
-        ${body}${field("folder", folderField(d.folder, "pd-folder"))}</div>
-      <div class="df">${isNew ? "" : `<button class="btn danger-btn" data-a="pd-trash">${ic("trash-2", 14)}Move to trash</button>`}<span style="flex:1"></span><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="pd-save">${isNew ? "Create " + T.label.toLowerCase() : "Save"} ${kbd([MOD, "⏎"])}</button></div></div>`;
-  }
-  function syncPlanDraft() {
-    const d = S.pdraft, v = id => { const el = layer && layer.querySelector("#" + id); return el ? el.value : null; };
-    d.name = v("pd-name") ?? d.name; d.desc = v("pd-desc") ?? d.desc; d.target = v("pd-target") ?? d.target; d.targetTime = v("pd-time") ?? d.targetTime;
-  }
-  function redrawPlanDialog() { syncPlanDraft(); if (!layer) return; layer.innerHTML = planDialogHtml(); layer.firstElementChild.style.animation = "none"; }
-  function savePlanDialog() {
-    syncPlanDraft();
-    const d = S.pdraft, name = d.name.trim();
-    if (!name) { const n = layer.querySelector("#pd-name"); n && n.focus(); return; }
-    const fields = { title: name, desc: (d.desc || "").trim(), page: d.page, h: d.h, conf: d.conf, folder: d.folder, target: d.target || undefined, targetTime: (d.target && d.targetTime) || undefined };
-    const x = d.id && find(d.t, d.id);
-    if (x) Object.assign(x, fields); else TYPES[d.t].list().push(Object.assign({ id: uid("g") }, fields));
-    if (d.folder) revealFolder(d.folder);
-    S.pdraft = null; closeLayer(); render();
-    toast(x ? TYPES[d.t].label + " saved" : TYPES[d.t].label + " created" + (d.folder ? " in " + folderName(d.folder) : ""));
-  }
+  // a goal put on a timeline: it gets a target date a month out if it has none, and the folder of the lane; then its details open
+  function goalOnTimeline(id, fid) { const g = find("goal", id); if (!g) return; if (!g.target) g.target = addIso(TODAY_ISO, 30); if (fid && !g.folder) g.folder = fid; openPanel("goal", id); }
 
-  /* horizon pages and their columns */
-  // the page name in the header sits in a button: it can only be typed in while it is being renamed
-  const hzRename = id => setTimeout(() => { const sel = `.hz-title[data-edit="hz-page:${id}"]`, el = document.querySelector(sel); if (!el) return; closeMenu(); el.setAttribute("contenteditable", "true"); focusEdit(sel); });
-  document.addEventListener("dblclick", e => { const n = e.target.closest && e.target.closest(".hz-title"); if (n) hzRename(n.dataset.edit.split(":")[1]); });
-  const HZ_TEMPLATE = () => [["Now", "This quarter"], ["Next", "Next quarter"], ["Later", "6–12 months"]].map(([name, sub]) => ({ id: uid("c"), name, sub }));
-  function addHzPage(cols, name = "New horizon", fid = null) {
-    const p = { id: uid("hz"), name, cols, folder: fid };
-    D.hzPages.push(p); S.openFolders.add("x-hz");
-    go("plan/horizons/" + p.id); hzRename(p.id);
-  }
-  function addHzCol(pid, at) {
-    const p = hzPage(pid), c = { id: uid("c"), name: "New column", sub: "" };
-    p.cols.splice(at == null ? p.cols.length : at, 0, c); render();
-    focusEdit(`[data-edit="hz-col:${p.id}:${c.id}"]`);
-  }
-  // a column's goals move to its neighbour, so deleting a column never loses anything
-  function deleteHzCol(pid, cid) {
-    const p = hzPage(pid), i = p.cols.findIndex(c => c.id === cid);
-    if (p.cols.length < 2) return toast("A page needs at least one column");
-    const moved = hzEntries(p.id, cid), [c] = p.cols.splice(i, 1), to = p.cols[Math.max(0, i - 1)];
-    moved.forEach(e => hzPut(e.t, e.x.id, p.id, to.id));
-    D.hzRefs.filter(r => r.page === p.id && r.h === c.id).forEach(r => { r.h = to.id; }); // cards of elements in the trash
-    render();
-    toast("Column deleted" + (moved.length ? ` · ${moved.length} ${moved.length === 1 ? "element" : "elements"} moved to ${to.name || "Untitled"}` : ""));
-  }
-  function deleteHzPageDialog(pid) {
-    const p = hzPage(pid), n = D.horizons.filter(x => x.page === p.id).length;
-    if (D.hzPages.length < 2) return toast("Keep at least one horizon page");
-    openLayer(`<div class="dialog" style="width:min(440px,calc(100vw - 32px))"><div class="dh"><span style="font:var(--type-heading)">Delete “${esc(p.name || "Untitled")}”?</span></div>
-      <div class="db"><p style="margin:0;color:var(--text-secondary)">The page moves to the trash${n ? ` with its ${n} ${n === 1 ? "goal" : "goals"}` : ""}. Other elements on it stay where they are. Restoring the page brings everything back.</p></div>
-      <div class="df"><button class="btn" data-a="close">Cancel</button><button class="btn danger-btn" data-a="hz-page-del:${p.id}">Delete page</button></div></div>`);
-  }
   // folder "…" / right-click menu
   function folderMenu(el, id) {
     const f = folder(id); if (!f) return;
     openMenu(el, [
       { icon: "folder-open", label: "Open", run: () => go("folder/" + id) },
       { icon: "folder-plus", label: "New subfolder", run: () => openFolderSettings(null, { parent: id }) },
+      ...(modOn(f.space, "projects") ? [{ icon: "chart-gantt", label: "Timeline", run: () => A["tl-show"](id) }] : []),
       { icon: "settings-2", label: "Settings…", run: () => openFolderSettings(id) },
       { icon: "folder-input", label: "Move to…", run: () => folderPicker(el, f.parent || null, pid => moveFolder(id, pid), subtreeIds(id)) },
+      ...(D.spaces.length > 1 ? [{ icon: "layers", label: "Move to space…", run: () => spacePicker(el, f.space, sp => moveToSpace("folder", id, sp)) }] : []),
       "-",
       { icon: "trash-2", color: "var(--danger)", label: "Delete folder…", run: () => deleteFolderDialog(id) },
     ]);
   }
 
+  /* spaces: create, edit, delete, and move folders and elements between them */
+  // a space's modules as rows with switches: the core is always on, AI comes later
+  function modRows(mods, act) {
+    const row = (icon, name, desc, ctl) => `<div class="box-row"><div class="l"><b>${ic(icon, 14)} ${name}</b><span>${desc}</span></div>${ctl}</div>`;
+    return row("layers", "Core", "ToDos, events, notes, files and folders", `<span class="sd-tag">Always on</span>`)
+      + MODULES.map(m => row(m.icon, m.name, m.desc, m.later ? `<span class="sd-tag">Later</span>` : `<button class="switch${mods.includes(m.id) ? " on" : ""}" data-a="${act}${m.id}" role="switch" aria-checked="${mods.includes(m.id)}" aria-label="${m.name}"></button>`)).join("");
+  }
+  function spaceDialogHtml() {
+    const d = S.sdraft, isNew = !d.id, c = FOLDER_COLORS[d.color || ""] || "", tpl = tplOf(d.mods);
+    const icons = SPACE_ICONS.map(n => `<button class="ib${d.icon === n ? " on" : ""}" data-a="sd-icon:${n}" title="${n}">${ic(n, 16, c)}</button>`).join("");
+    const colors = Object.keys(FOLDER_COLORS).map(k => `<button class="fd-color${(d.color || "") === k ? " on" : ""}" data-a="sd-color:${k || "none"}" title="${k || "Default"}" style="background:${FOLDER_COLORS[k] || "var(--text-secondary)"}"></button>`).join("");
+    const tpls = SPACE_TPLS.map(t => `<button class="sd-tpl${tpl === t ? " on" : ""}" data-a="sd-tpl:${t.id}" aria-pressed="${tpl === t}">${ic(t.icon, 16)}<b>${t.name}</b><span>${t.desc}</span></button>`).join("");
+    return `<div class="dialog fd-dialog sd-dialog" role="dialog" aria-modal="true">
+      <div class="dh"><span class="pill-crumb">${ic("layers", 13)}Spaces</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">${isNew ? "New space" : "Space settings"}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
+      <div class="db">
+        <div style="display:flex;align-items:center;gap:12px">${spaceTile(d, 36)}<input class="big" id="sd-name" placeholder="Space name, e.g. School" value="${esc(d.name)}" autocomplete="off"></div>
+        <p class="coll-desc" style="margin:10px 0 16px">One space per area of your life, with its own folders and modules. Start shows what is due in every space.</p>
+        ${isNew ? `<div class="label-mono" style="margin:4px 0 8px">Template</div><div class="sd-tpls">${tpls}</div>` : ""}
+        <div class="label-mono" style="margin:${isNew ? 18 : 4}px 0 8px">Modules</div><div class="box sd-mods">${modRows(d.mods, "sd-mod:")}</div>
+        <p class="sd-note">A module you switch off disappears from this space. Nothing is deleted: its elements come back when you switch it on again.</p>
+        <div class="label-mono" style="margin:16px 0 8px">Icon</div><div class="fd-icons">${icons}</div>
+        <div class="label-mono" style="margin:14px 0 8px">Colour</div><div class="fd-colors">${colors}</div></div>
+      <div class="df">${!isNew && D.spaces.length > 1 ? `<button class="btn danger-btn" data-a="sd-del" style="margin-right:auto">${ic("trash-2", 14)}Delete space</button>` : ""}<button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="sd-save">${isNew ? "Create space" : "Save"}</button></div></div>`;
+  }
+  function openSpaceDialog(id) {
+    const s = spaceById(id), n = D.spaces.length;
+    S.sdraft = s ? Object.assign({}, s, { mods: s.mods.slice() }) : { id: null, name: "", icon: SPACE_ICONS[n % SPACE_ICONS.length], color: ["blue", "green", "amber", "violet", "red"][n % 5], mods: [] };
+    openLayer(spaceDialogHtml(), l => { const i = l.querySelector("#sd-name"); i.focus(); i.select(); });
+  }
+  const toggleMod = (mods, m) => mods.includes(m) ? mods.filter(x => x !== m) : MODULES.filter(x => mods.includes(x.id) || x.id === m).map(x => x.id);
+  const syncSpaceDraft = () => { const i = layer && layer.querySelector("#sd-name"); if (i && S.sdraft) S.sdraft.name = i.value; };
+  function redrawSpaceDialog() { if (!layer || !S.sdraft) return; layer.innerHTML = spaceDialogHtml(); layer.firstElementChild.style.animation = "none"; }
+  function saveSpaceDialog() {
+    syncSpaceDraft();
+    const d = S.sdraft; if (!d) return;
+    d.name = d.name.trim();
+    if (!d.name) { const i = layer.querySelector("#sd-name"); i && i.focus(); return; }
+    S.sdraft = null; closeLayer(); delete d.iconPicked;
+    if (d.id) { Object.assign(spaceById(d.id), d); render(); return toast("Space saved"); }
+    d.id = uid("sp"); D.spaces.push(d); A.space(d.id); toast("Space created");
+  }
+  function spaceMenu(el, id) {
+    if (!spaceById(id)) return;
+    openMenu(el, [
+      ...(S.space === id ? [] : [{ icon: "arrow-right", label: "Open", run: () => A.space(id) }]),
+      { icon: "settings-2", label: "Settings", run: () => go("settings/space/" + id) },
+      { icon: "folder-plus", label: "New folder", run: () => openFolderSettings(null, { space: id }) },
+      "-",
+      { icon: "trash-2", color: "var(--danger)", label: "Delete space…", run: () => deleteSpace(id) },
+    ]);
+  }
+  // deleting a space never deletes its content: folders and elements move to another space
+  function deleteSpace(id) {
+    const s = spaceById(id); if (!s) return;
+    if (D.spaces.length < 2) return toast("Keep at least one space");
+    const to = D.spaces.find(x => x.id !== id), nf = roots(id).length, ni = allItems().filter(({ x }) => x.space === id).length;
+    const what = [nf ? `${nf} ${nf === 1 ? "folder" : "folders"}` : "", ni ? `${ni} ${ni === 1 ? "element" : "elements"}` : ""].filter(Boolean).join(" and ");
+    confirmDelete("Delete space?", `“${s.name}” will be removed.${what ? ` Its ${what} move to “${to.name}”.` : ""}`, () => {
+      [...D.folders, ...allItems().map(i => i.x), ...D.timeLog, ...D.boards, ...D.trash.map(e => e.item)].forEach(x => { if (x && x.space === id) x.space = to.id; });
+      D.spaces = D.spaces.filter(x => x.id !== id); delete S.spaceAt[id]; delete S.lastRoutes[id];
+      if (S.lastSpace === id) S.lastSpace = to.id;
+      if (S.route.startsWith("settings/")) { if (S.space === id) S.space = to.id; go(S.route === "settings/space/" + id ? "settings/space/" + to.id : S.route); }
+      else S.space === id ? go("start") : render();
+      toast("Space deleted");
+    }, "Delete space");
+  }
+  const spacePicker = (el, cur, onPick) => openMenu(el, [{ head: "Move to space" }, ...D.spaces.map(s => ({ lead: spaceTile(s, 16), label: s.name, check: s.id === cur, run: () => onPick(s.id) }))]);
+  // a folder moves with everything inside it and lands at the top level; an element leaves its folder
+  function moveToSpace(t, id, sp) {
+    const s = spaceById(sp); if (!s) return;
+    if (t === "folder") { const f = folder(id); if (!f || f.space === sp) return; f.parent = null; f.space = sp; descendants(id).forEach(k => { k.space = sp; }); }
+    else { const x = TYPES[t] && find(t, id); if (!x || x.space === sp) return; x.folder = null; x.space = sp; if ("updated" in x) x.updated = "now"; }
+    spaceSync(); toast(`Moved to ${s.name}`);
+    const rs = routeSpace(S.route); rs && rs !== S.space ? go(S.route) : render(); // the page that moved opens in its new space
+  }
+
   /* folder settings dialog (also creates folders) */
   function folderDialogHtml() {
-    const d = S.fdraft, isNew = !d.id, parent = folder(d.parent);
+    const d = S.fdraft, isNew = !d.id, parent = folder(d.parent), projOn = modOn((parent && parent.space) || d.space || S.space || lastSpaceId(), "projects");
     const inherited = (() => { for (let x = parent; x; x = folder(x.parent)) if (x.kb != null) return { on: x.kb, from: x }; return { on: false, from: null }; })();
     const kbOn = d.kb != null ? d.kb : inherited.on;
     const kbDesc = d.kb == null
@@ -2812,10 +3142,9 @@
         <textarea id="fd-desc" class="fd-desc" placeholder="Add a short description…">${esc(d.desc || "")}</textarea>
         <div class="label-mono" style="margin:4px 0 8px">Icon</div><div class="fd-icons">${icons}</div>
         <div class="label-mono" style="margin:14px 0 8px">Colour</div><div class="fd-colors">${colors}</div>
-        <div class="box" style="margin-top:18px">
-          ${row(`${ic("library-big", 14)} Knowledge Base`, kbDesc, sw(kbOn, "fd-kb"))}
-          ${row(`${ic("folder-kanban", 14)} Project`, "Track progress and a target date for everything in this folder.", sw(!!d.project, "fd-project"))}
-          ${d.project ? row("Target date", "Day and optional time. Without a time the target is the moment that day begins (00:00).", `<span class="fd-when"><input class="input" id="fd-target" value="${esc(d.project.target || "")}" placeholder="e.g. 15 Dec" aria-label="Target day"><input class="input ce-time" id="fd-time" type="time" step="60" value="${esc(d.project.time || "")}" aria-label="Target time"></span>`) : ""}
+        <div class="box" style="margin-top:18px"${projOn ? "" : " hidden"}>
+          ${!projOn ? "" : row(`${ic("folder-kanban", 14)} Project`, "Track progress and a target date for everything in this folder.", sw(!!d.project, "fd-project"))}
+          ${d.project && projOn ? row("Target date", "Day and optional time. Without a time the target is the moment that day begins (00:00).", `<span class="fd-when"><input class="input" id="fd-target" value="${esc(d.project.target || "")}" placeholder="e.g. 15 Dec" aria-label="Target day"><input class="input ce-time" id="fd-time" type="time" step="60" value="${esc(d.project.time || "")}" aria-label="Target time"></span>`) : ""}
         </div></div>
       <div class="df"><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="fd-save">${isNew ? "Create folder" : "Save"}</button></div></div>`;
   }
@@ -2863,84 +3192,23 @@
       D.folders = D.folders.filter(x => x.id !== id);
     }
     closeLayer(); toast("Folder deleted");
-    if (S.route.startsWith("folder/") && ids.includes(S.route.split("/")[1])) go(parent ? "folder/" + parent : S.lastRoute[S.curProd]); else render();
+    if (S.route.startsWith("folder/") && ids.includes(S.route.split("/")[1])) go(parent ? "folder/" + parent : S.lastRoute[S.curProd] || "pin/inbox"); else render();
   }
 
   /* quick create: one menu for everything, split into Plan and Content; fid preselects the folder */
   const ctxFolder = () => S.route.startsWith("folder/") ? S.route.split("/")[1] : null;
+  // make an element: everything goes through "New", except tracked time (its own dialog) and chats
   function createItem(t, fid = null, name = "") {
-    if (t === "file") return pickFiles(fid);
-    if (t === "todo") return openTodoDialog({ folder: fid });
-    if (t === "event") { const s = Math.min(1380, Math.ceil((nowMin() + 1) / 60) * 60); return openEditor(null, Object.assign(newEvent({ type: "event", date: TODAY_ISO, start: s, end: Math.min(1440, s + CP().duration), allDay: false }, name), { folder: fid })); }
-    if (t === "goal") return openPlanDialog(t, { folder: fid });
     if (t === "time") return openTimeDialog(fid);
-    if (t === "deck") return openDeckDialog(fid, name);
-    if (t === "hzpage") { if (fid) revealFolder(fid); return addHzPage(HZ_TEMPLATE(), undefined, fid); }
-    if (t === "project") return openFolderSettings(null, { parent: fid, project: true, icon: "folder-kanban" });
-    if (t === "folder") return openFolderSettings(null, { parent: fid });
-    if (fid) revealFolder(fid);
-    if (t === "note") { const id = uid("n"); D.notes.unshift({ id, title: "", body: "", labels: [], updated: "now", folder: fid }); S.openFolders.add("x-notes"); go("work/notes/" + id); setTimeout(() => { const h = document.querySelector(`[data-edit="note-title:${id}"]`); h && h.focus(); }); }
-    else if (t === "canvas") { const id = uid("b"); D.canvases.push({ id, name: "Untitled canvas", items: [], updated: "now", folder: fid }); S.openFolders.add("x-canvas"); go("work/canvas/" + id); }
-    else if (t === "sticky") { const id = uid("s"); D.stickies.unshift({ id, text: "", color: "amber", updated: "now", folder: fid }); go("work/stickies/" + id); setTimeout(() => { const el = document.querySelector(`[data-edit="sticky:${id}"]`); el && el.focus(); }); }
-    else if (t === "chat") { const id = uid("c"); D.chats.unshift({ id, title: "New chat", log: [], folder: fid }); go("ai/" + id); }
+    if (t === "project") return openCreate({ t: "folder", folder: fid, target: addIso(TODAY_ISO, 30) });
+    if (t === "chat") { const id = uid("c"); D.chats.unshift({ id, title: "New chat", log: [], folder: fid }); return go("ai/" + id); }
+    if (NEW_TYPES.some(x => x[0] === t)) openCreate({ t, folder: fid, name });
   }
-  // a new deck: a name and its first cards, one per line
-  function openDeckDialog(fid, name = "") {
-    openLayer(`<div class="dialog" role="dialog" aria-modal="true" data-fid="${fid || ""}"><div class="dh"><span style="font:var(--type-ui);font-weight:600">New deck</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
-      <div class="db"><input class="big" id="dk-name" placeholder="Deck name" value="${esc(name)}" autocomplete="off">
-        <textarea id="dk-cards" class="fd-desc" rows="6" placeholder="One card per line: question | answer"></textarea></div>
-      <div class="df"><span style="flex:1"></span><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="dk-save">Create deck</button></div></div>`, l => l.querySelector("#dk-name").focus());
-  }
-  function saveDeckDialog() {
-    const name = layer.querySelector("#dk-name"), box = layer.querySelector("#dk-cards"), fid = layer.firstElementChild.dataset.fid || null;
-    const cards = box.value.split("\n").map(s => s.split("|").map(p => p.trim())).filter(([q, a]) => q && a).map(([q, a]) => ({ q, a }));
-    if (!name.value.trim()) return name.focus();
-    if (!cards.length) { box.focus(); return toast("Add at least one card: question | answer"); }
-    D.decks.unshift({ id: uid("d"), name: name.value.trim(), last: "now", folder: fid, cards, sessions: [], sr: { on: false, every: 2, next: addIso(TODAY_ISO, 2) } });
-    if (fid) revealFolder(fid);
-    closeLayer(); render(); toast("Deck created");
-  }
-
-  /* a horizon text box: pick a type, then something new (its text and folder carry over) or something that exists */
-  let hzNew = null; // a dialog is open for the element replacing this box: { t, box, ids }
-  function hzPlaceNew() {
-    const n = hzNew; if (!n) return;
-    const made = TYPES[n.t].list().filter(x => !n.ids.has(x.id));
-    if (made.length) { hzNew = null; made.forEach(x => x.todo && n.t === "event" ? hzPut("todo", x.todo, n.box.page, n.box.h, n.box) : hzPut(n.t, x.id, n.box.page, n.box.h, n.box)); hzDropBox(n.box); }
-    else if (!layer) hzNew = null; // cancelled: the box stays
-  }
-  const hzDropBox = o => { const i = D.hzRefs.indexOf(o); if (i >= 0) D.hzRefs.splice(i, 1); };
-  function hzAddBox(pid, cid) {
-    const empty = hzEntries(pid, cid).find(e => e.t === "box" && !(e.o.text || "").trim());
-    let o = empty && empty.o;
-    if (!o) { o = { id: uid("hb"), t: "box", text: "", folder: null }; D.hzRefs.push(o); hzPut("box", o.id, pid, cid); render(); }
-    setTimeout(() => { const el = document.querySelector(`[data-edit="hz-box:${o.id}"]`); el && hzBoxEdit(el); });
-  }
-  function hzConvertMenu(el, o) {
-    const row = t => ({ icon: TYPES[t].icon({}), label: TYPES[t].label + "…", run: () => hzPicker(t, o) });
-    openMenu(el, [{ head: "Plan" }, ...famTypes("plan").map(row), { head: "Elements" }, ...famTypes("content").filter(t => t !== "file" && t !== "hzpage").map(row), { head: "Content" }, row("file")]);
-  }
-  // a new element from a box: what needs no further input is made right away, the rest opens its dialog, filled in
-  function hzCreate(t, o) {
-    const text = (o.text || "").trim(), one = text.replace(/\s*\n\s*/g, " "), first = text.split("\n")[0].trim(), body = text.split("\n").slice(1).join("\n").trim(), fid = o.folder || null;
-    const made = {
-      todo: () => one && D.todos.unshift({ id: uid("t"), text: one, prio: 0, folder: fid }),
-      note: () => D.notes.unshift({ id: uid("n"), title: first, body, labels: [], updated: "now", folder: fid }),
-      canvas: () => D.canvases.unshift({ id: uid("b"), name: one || "Untitled canvas", items: [], updated: "now", folder: fid }),
-      sticky: () => D.stickies.unshift({ id: uid("s"), text, color: "amber", updated: "now", folder: fid }),
-      chat: () => D.chats.unshift({ id: uid("c"), title: one || "New chat", log: [], folder: fid }),
-    }[t];
-    if (made && made()) { const list = TYPES[t].list(); hzPut(t, list[0].id, o.page, o.h, o); hzDropBox(o); if (fid) revealFolder(fid); render(); return toast(TYPES[t].label + " created"); }
-    if (t === "file") return pickFiles(fid, ids => { ids.forEach(id => hzPut("file", id, o.page, o.h, o)); hzDropBox(o); });
-    hzNew = { t, box: o, ids: new Set(TYPES[t].list().map(x => x.id)) };
-    if (t === "goal") return openPlanDialog("goal", { folder: fid, page: o.page, h: o.h, name: first, desc: body });
-    createItem(t, fid, one);
-  }
-  function hzPicker(t, o) {
-    const T = TYPES[t], pid = o.page, cid = o.h, here = x => t === "goal" ? x.page === pid : D.hzRefs.some(r => r.page === pid && r.t === t && r.ref === x.id);
-    const create = () => hzCreate(t, o);
-    const existing = T.list().filter(x => !here(x) && !(t === "event" && x.todo)).map(x => ({ group: "Existing " + T.plural.toLowerCase(), icon: T.icon(x), label: T.name(x) + (x.folder ? "  ·  " + folderName(x.folder) : "") + (t === "goal" ? "  ·  moves here" : ""), run: () => { hzPut(t, x.id, pid, cid, o); hzDropBox(o); render(); } }));
-    openPalette([{ group: "New", icon: t === "file" ? "upload" : "plus", label: t === "file" ? "Upload a file…" : `New ${T.label.toLowerCase()}…`, run: create }, ...existing], `Search ${T.plural.toLowerCase()}…`);
+  // the "+" buttons and the C key: "New", with the type that fits where they sit
+  function quickCreate(el, fid, fams) {
+    const p = {}; if (fid !== undefined) p.folder = fid || null;
+    if (fams && fams.length === 1) p.t = { plan: "todo", elements: "note", content: "file" }[fams[0]];
+    openCreate(p);
   }
   const FILE_ICONS = { pdf: "file-text", doc: "file-text", docx: "file-text", txt: "file-text", ppt: "presentation", pptx: "presentation", key: "presentation", xls: "file-spreadsheet", xlsx: "file-spreadsheet", csv: "file-spreadsheet", zip: "file-archive" };
   const fileSize = b => b < 1024 ? b + " B" : b < 1048576 ? Math.round(b / 1024) + " KB" : (b / 1048576).toFixed(1) + " MB";
@@ -2957,29 +3225,26 @@
     };
     inp.click();
   }
-  const QC = { plan: [["todo", "circle", "ToDo", ["C"]], ["event", "calendar", "Event"], ["goal", "telescope", "Horizon goal"], ["time", "timer", "Tracked time"]], elements: [["note", "file-text", "Note"], ["canvas", "layout-dashboard", "Canvas"], ["sticky", "sticky-note", "Sticky"], ["deck", "gallery-vertical-end", "Deck"], ["hzpage", "columns-3", "Horizon page"]], content: [["file", "upload", "Upload file"]] };
-  function quickCreate(el, fid = ctxFolder(), fams = ["plan", "elements", "content"]) {
-    const items = [];
-    fams.forEach(fam => { items.push({ head: { plan: "Plan", elements: "Elements", content: "Content" }[fam] }); QC[fam].forEach(([t, icon, label, k]) => items.push({ icon, label, kbd: k, run: () => createItem(t, fid) })); });
-    if (fams.length > 1) items.push("-", { icon: "folder-plus", label: fid ? "Subfolder" : "Folder", run: () => createItem("folder", fid) });
-    openMenu(el || document.querySelector(".sidebar .compose") || document.querySelector(".search"), items);
-  }
 
   /* command palette */
   function paletteItems() {
     const out = [];
     const add = (group, icon, label, run, k) => out.push({ group, icon, label, run, kbd: k });
-    add("Actions", "circle", "Create ToDo", () => openTodoDialog({ folder: ctxFolder() }), ["C"]);
-    add("Actions", "calendar-plus", "Create event", () => { go("pin/calendar"); openNew(); });
-    add("Actions", "file-text", "Create note", () => createItem("note", ctxFolder()));
-    add("Actions", "folder-plus", "Create folder", () => createItem("folder", ctxFolder()));
-    add("Actions", "folder-kanban", "Create project folder", () => createItem("project", ctxFolder()));
+    add("Actions", "plus", "New…", () => openCreate(), ["C"]);
+    add("Actions", "circle", "Create ToDo", () => openCreate({ t: "todo" }));
+    add("Actions", "calendar-plus", "Create event", () => openCreate({ t: "event" }));
+    if (modHere("boards")) { add("Actions", "goal", "Create goal", () => openCreate({ t: "goal" })); add("Actions", "square-kanban", "Create board", () => A["board-add"]()); }
+    add("Actions", "file-text", "Create note", () => openCreate({ t: "note" }));
+    add("Actions", "folder-plus", "Create folder", () => openCreate({ t: "folder" }));
+    if (modHere("projects")) add("Actions", "folder-kanban", "Create project folder", () => createItem("project", ctxFolder()));
     add("Actions", S.theme === "dark" ? "sun" : "moon", "Switch to " + (S.theme === "dark" ? "light" : "dark") + " theme", () => { S.theme = S.theme === "dark" ? "light" : "dark"; render(); });
     add("Actions", "panel-left", "Toggle sidebar", () => { S.collapsed = !S.collapsed; render(); }, ["["]);
-    [["pin/inbox", "inbox", "Inbox"], ["pin/calendar", "calendar", "Calendar"], ["pin/todos", "list-checks", "ToDos"], ["work/notes", "notebook-pen", "Notes"], ["work/canvas", "shapes", "Canvas"], ["work/stickies", "sticky-note", "Stickies"], ["plan/timelines", "chart-gantt", "Timelines"], ["plan/horizons", "telescope", "Horizons"], ["plan/time", "timer", "Time tracking"], ["plan/analytics", "chart-column", "Analytics"], ["wiki/flashcards", "gallery-vertical-end", "Flashcards"], ["wiki/practice", "dumbbell", "Practice"], ["wiki/practice/test", "clipboard-check", "Practice test"], ["wiki/practice/braindump", "brain", "Brain dump"], ["wiki/tutor", "graduation-cap", "AI Tutor"], ["wiki/tutor/chat", "messages-square", "Tutor conversation"], ["wiki/tutor/summary", "scroll-text", "Tutor summary"], ["wiki/progress", "trending-up", "Track & progress"], ["files/folders", "folders", "All folders"], ["files/starred", "star", "Starred"], ["files/trash", "trash-2", "Trash"], ["files/kb", "library-big", "Knowledge base"], ["ai/new", "bot", "AI"], ["settings/general", "settings", "Settings"]]
-      .forEach(([r, i, l]) => add("Go to", i, l, () => go(r)));
+    [["pin/inbox", "inbox", "Inbox"], ["pin/calendar", "calendar", "Calendar"], ["pin/todos", "list-checks", "ToDos"], ["work/notes", "notebook-pen", "Notes"], ["files/all", "files", "All files"], ["files/recent", "clock", "Recent files"], ["work/canvas", "shapes", "Canvas"], ["plan/timelines", "chart-gantt", "Roadmap"], ["plan/boards", "square-kanban", "Boards"], ["plan/time", "timer", "Time tracking"], ["start", "house", "Start"], ["wiki/flashcards", "gallery-vertical-end", "Flashcards"], ["wiki/practice", "dumbbell", "Practice"], ["wiki/practice/test", "clipboard-check", "Practice test"], ["wiki/practice/braindump", "brain", "Brain dump"], ["wiki/tutor", "graduation-cap", "AI Tutor"], ["wiki/tutor/chat", "messages-square", "Tutor conversation"], ["wiki/tutor/summary", "scroll-text", "Tutor summary"], ["wiki/progress", "trending-up", "Track & progress"], ["files/folders", "folders", "All folders"], ["files/starred", "star", "Starred"], ["files/trash", "trash-2", "Trash"], ["files/kb", "library-big", "Knowledge base"], ["ai/new", "bot", "AI"], ["settings/general", "settings", "Settings"], ["settings/sidebar", "sliders-horizontal", "Customize sidebar"]]
+      .filter(([r]) => !routeMod(r) || modHere(routeMod(r))).forEach(([r, i, l]) => add("Go to", i, l, () => go(r)));
+    D.spaces.forEach(sp => add("Go to", "settings-2", "Settings: " + sp.name, () => go("settings/space/" + sp.id)));
+    D.boards.filter(b => modOn(b.space, "boards")).forEach(b => add("Boards", "square-kanban", b.name, () => go("plan/boards/" + b.id)));
     D.folders.forEach(f => add("Folders", f.icon || "folder", fpath(f.id).map(p => p.name).join(" / "), () => go("folder/" + f.id)));
-    TYPE_KEYS.forEach(t => TYPES[t].list().forEach(x => add(TYPES[t].plural, TYPES[t].icon(x), TYPES[t].name(x), () => openItem(t, x.id))));
+    TYPE_KEYS.forEach(t => TYPES[t].list().filter(x => !TYPE_MOD[t] || modOn(x.space, TYPE_MOD[t])).forEach(x => add(TYPES[t].plural, TYPES[t].icon(x), TYPES[t].name(x), () => openItem(t, x.id))));
     return out;
   }
   function openPalette(all = paletteItems(), placeholder = "Search or type a command…") {
@@ -3006,14 +3271,14 @@
       draw(); q.focus();
     });
   }
-  function confirmDelete(title, text, onOk) {
+  function confirmDelete(title, text, onOk, okLabel = "Delete forever") {
     openLayer(`<div class="dialog" style="width:min(420px,calc(100vw - 32px))"><div class="dh"><span style="font:var(--type-heading)">${esc(title)}</span></div>
       <div class="db"><p style="margin:0;color:var(--text-secondary)">${esc(text)}</p></div>
-      <div class="df"><button class="btn" data-a="close">Cancel</button><button class="btn danger-btn" id="confirm-ok">Delete forever</button></div></div>`,
+      <div class="df"><button class="btn" data-a="close">Cancel</button><button class="btn danger-btn" id="confirm-ok">${esc(okLabel)}</button></div></div>`,
       l => { const b = l.querySelector("#confirm-ok"); b.focus(); b.addEventListener("click", () => { closeLayer(); onOk(); }); });
   }
   function openShortcuts() {
-    const rows = [["Search / command menu", [MOD, "S"]], ["Create something", ["C"]], ["Toggle sidebar", ["["]], ["Plan / Work / Learn / Files / AI", ["1", "–", "5"]], ["Settings", [","]], ["Close dialog or menu", ["Esc"]], ["Create from dialog", [MOD, "⏎"]], ["AI assistant", ["A"]], ["Element actions", ["Right-click"]], ["Move into a folder", ["Drag"]],
+    const rows = [["Search / command menu", [MOD, "K"]], ["New (ToDo, event, note, goal…)", ["C"]], ["Type in “New”", ["Alt", "1", "–", "8"]], ["Toggle sidebar", ["["]], ["Start", ["0"]], ["Open a space", ["1", "–", "9"]], ["Settings", [","]], ["Close dialog or menu", ["Esc"]], ["Create from dialog", [MOD, "⏎"]], ["Element actions", ["Right-click"]], ["Move into a folder", ["Drag"]],
       ["Calendar: day / week / month / year", ["D", "W", "M", "Y"]], ["Calendar: schedule / 4 days", ["S", "X"]], ["Calendar: today / next / previous", ["T", "J", "K"]], ["Calendar: new / edit / delete event", ["C", "E", "Del"]], ["Calendar: search / go to date", ["/", "G"]]];
     openLayer(`<div class="dialog" style="width:min(440px,calc(100vw - 32px))"><div class="dh"><span style="font:var(--type-heading)">Keyboard shortcuts</span><span style="flex:1"></span><button class="ib" data-a="close">${ic("x")}</button></div><div class="db">${rows.map(([l, k]) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-subtle)"><span style="color:var(--text-secondary)">${l}</span><span style="display:flex;gap:3px">${kbd(k)}</span></div>`).join("")}</div></div>`);
   }
@@ -3023,7 +3288,7 @@
     const s = q.toLowerCase(), li = list => "<ul>" + list.map(t => `<li>${esc(t.text)}${t.folder ? ` — <span class="mono">${esc(folderName(t.folder))}</span>` : ""}${t.due ? ` · ${t.due}` : ""}</li>`).join("") + "</ul>";
     const open = D.todos.filter(t => !t.done);
     if (/overdue|late|fällig|überfällig/.test(s)) { const o = open.filter(t => t.due && dayDiff(t.due) < 0); return o.length ? (o.length === 1 ? "1 ToDo is overdue:" : `${o.length} ToDos are overdue:`) + li(o) : "Nothing is overdue."; }
-    if (/urgent|dringend/.test(s)) { const u = open.filter(t => t.prio === 1); return u.length ? `Sticky drafted with ${u.length} urgent ToDos:` + li(u) : "There are no urgent ToDos."; }
+    if (/urgent|dringend/.test(s)) { const u = open.filter(t => t.prio === 1); return u.length ? `Note drafted with ${u.length} urgent ToDos:` + li(u) : "There are no urgent ToDos."; }
     if (/week|summar|woche|zusammen/.test(s)) { const w = open.filter(t => t.due && dayDiff(t.due) >= 0 && dayDiff(t.due) <= 7), d = D.todos.filter(t => t.done); return `${open.length} ToDos are open and ${d.length} are done. Due in the next 7 days:` + (w.length ? li(w) : " nothing."); }
     if (/release|notes/.test(s)) { const d = D.todos.filter(t => t.done); return "<b>Release notes (draft)</b><ul>" + d.map(t => `<li>${esc(t.text)}</li>`).join("") + "<li>One global folder tree across the whole app</li></ul>"; }
     if (/folder|ordner|who|wer|working|open per/.test(s)) return "<ul>" + kids(null).map(f => `<li><b>${esc(f.name)}</b>: ${deepItems(f.id, ["todo"]).filter(i => !i.x.done).length} open ToDos, ${deepItems(f.id, famTypes("content")).length} content elements</li>`).join("") + "</ul>";
@@ -3038,7 +3303,7 @@
     { id: "autopilot", label: "Autopilot", icon: "sparkles", ph: "Describe a task to run on autopilot…" },
   ];
   const asstMode = () => ASST_MODES.find(m => m.id === S.asst.mode);
-  const ASST_SUGGEST = ["Create a sticky with all urgent ToDos", "What is overdue?", "Summarise this week for the team"];
+  const ASST_SUGGEST = ["Create a note with all urgent ToDos", "What is overdue?", "Summarise this week for the team"];
   function assistant() {
     const chat = D.chats.find(c => c.id === S.asst.chatId), log = chat ? chat.log : [];
     const body = log.length
@@ -3084,8 +3349,26 @@
 
   const A = {
     go: (v) => go(v),
-    product: (v) => go(S.lastRoute[v] || v),
-    back: () => go(S.lastRoute.work),
+    product: (v) => go(v === "settings" ? S.lastRoute.settings || "settings/general" : areaRoute(v)),
+    back: () => go(S.space ? S.spaceAt[S.space] || "pin/inbox" : "start"),
+    space: (v) => { if (!spaceById(v)) return; const r = S.spaceAt[v], rs = r && routeSpace(r); S.space = v; go(r && (!rs || rs === v) ? r : "pin/inbox"); }, // a page that moved to another space since opens the inbox instead
+    "space-new": () => openSpaceDialog(null),
+    "space-menu": (v, el) => spaceMenu(el, v),
+    "sd-icon": (v) => { syncSpaceDraft(); S.sdraft.icon = v; S.sdraft.iconPicked = true; redrawSpaceDialog(); },
+    "sd-tpl": (v) => { const t = SPACE_TPLS.find(x => x.id === v); if (!t) return; syncSpaceDraft(); S.sdraft.mods = t.mods.slice(); if (!S.sdraft.iconPicked && t.id !== "blank") S.sdraft.icon = t.icon; redrawSpaceDialog(); },
+    "sd-mod": (v) => { syncSpaceDraft(); S.sdraft.mods = toggleMod(S.sdraft.mods, v); redrawSpaceDialog(); },
+    "spmod": (v) => { const [id, m] = v.split("|"), sp = spaceById(id); if (!sp) return; sp.mods = toggleMod(sp.mods, m); render(); toast((MODULES.find(x => x.id === m) || {}).name + (sp.mods.includes(m) ? " on" : " off") + " in " + sp.name); },
+    "space-edit": (v) => go("settings/space/" + v),
+    "space-del": (v) => deleteSpace(v),
+    "sp-look": (v) => { const [id, k, val] = v.split("|"), sp = spaceById(id); if (!sp) return; sp[k] = val; render(); },
+    "nav-move": (v) => { const [k, d] = v.split("|"); navMove(k, +d, true); },
+    "nav-pin": (v) => navPin(v, !D.nav.pinned.includes(v)),
+    "nav-show": (v) => navHide(v, !D.nav.hidden.includes(v)),
+    "nav-reset": () => { D.nav = NAV_DEFAULT(); render(); toast("Sidebar reset"); },
+
+    "sd-color": (v) => { syncSpaceDraft(); S.sdraft.color = v === "none" ? "" : v; redrawSpaceDialog(); },
+    "sd-save": () => saveSpaceDialog(),
+    "sd-del": () => { const id = S.sdraft && S.sdraft.id; S.sdraft = null; closeLayer(); deleteSpace(id); },
     sec: (k) => { S.closedSecs.has(k) ? S.closedSecs.delete(k) : S.closedSecs.add(k); store.set("closedSecs", [...S.closedSecs]); render(); },
     collapse: () => { S.collapsed = !S.collapsed; render(); },
     theme: () => { S.theme = S.theme === "dark" ? "light" : "dark"; render(); },
@@ -3094,47 +3377,16 @@
     shortcuts: () => openShortcuts(),
     newproject: () => createItem("project", ctxFolder()),
     newtodo: () => openTodoDialog({ folder: ctxFolder() }),
-    "hz-add": (v) => { const [pid, cid] = v.split("|"); hzAddBox(pid, cid); },
-    "hz-box-conv": (v, el) => { const o = hzFind("box", v); o && hzConvertMenu(el, o); },
-    "hz-box-folder": (v, el) => { const o = hzFind("box", v); o && folderPicker(el, o.folder || null, fid => moveItem("box", v, fid)); },
-    "hz-box-del": (v) => { const o = hzFind("box", v); if (o) { hzDropBox(o); render(); } },
-    "hz-card-menu": (v, el) => { const o = D.hzRefs.find(r => r.id === v), x = o && find(o.t, o.ref); if (!x) return;
-      openMenu(el, [
-        { icon: "arrow-up-right", label: "Open", run: () => o.t === "todo" ? openTodoDialog({}, x.id) : openItem(o.t, x.id) },
-        { icon: "x", label: "Remove from this page", run: () => { D.hzRefs.splice(D.hzRefs.indexOf(o), 1); render(); toast(TYPES[o.t].label + " removed from the page · it still exists"); } }]); },
-    "dk-save": () => saveDeckDialog(),
-    newgoal: (v) => { const [page, h] = (v || "").split("|"); openPlanDialog("goal", { folder: ctxFolder(), page: page || curHzPage().id, h: h || null }); },
-    "pd-page": (v, el) => { syncPlanDraft(); const d = S.pdraft; openMenu(el, D.hzPages.map(p => ({ icon: "columns-3", label: p.name || "Untitled", check: d.page === p.id, run: () => { d.page = p.id; d.h = hzCol(d).id; redrawPlanDialog(); } }))); },
-    "hz-page-add": (v, el) => openMenu(el, [
-      { icon: "columns-3", label: "Now · Next · Later", run: () => addHzPage(HZ_TEMPLATE()) },
-      { icon: "square-dashed", label: "Empty page", run: () => addHzPage([{ id: uid("c"), name: "New column", sub: "" }]) }]),
-    "hz-switch": (v, el) => { if (el.querySelector("[contenteditable='true']")) return; // renaming
-      if (el.getAttribute("aria-expanded") === "true" && Date.now() - menuClosedAt < 50) { el.setAttribute("aria-expanded", "false"); return; } // this click closed its menu
-      openMenu(el, [{ head: "Horizon pages" },
-        ...D.hzPages.map(p => ({ icon: "columns-3", label: p.name || "Untitled", check: p.id === v, run: () => { if (p.id !== v) go("plan/horizons/" + p.id); } })), "-",
-        { icon: "plus", label: "New horizon page", run: () => addHzPage(HZ_TEMPLATE()) }]);
-      el.setAttribute("aria-expanded", "true"); },
-    "hz-page-menu": (v, el) => openMenu(el, [
-      { icon: "pencil", label: "Rename", run: () => hzRename(v) },
-      { icon: "plus", label: "Add column", run: () => addHzCol(v) },
-      { icon: "folder-input", label: "Move to folder…", run: () => folderPicker(el, hzPage(v).folder || null, fid => moveItem("hzpage", v, fid)) },
-      { icon: "copy-plus", label: "Duplicate page", run: () => { const p = hzPage(v); addHzPage(p.cols.map(c => ({ id: uid("c"), name: c.name, sub: c.sub })), p.name + " (copy)", p.folder || null); } },
-      { icon: "columns-3", label: "New horizon page", run: () => addHzPage(HZ_TEMPLATE()) }, "-",
-      { icon: "trash-2", color: "var(--danger)", label: "Delete page…", run: () => deleteHzPageDialog(v) }]),
-    "hz-page-del": (v) => {
-      trashItem("hzpage", v); closeLayer(); go("plan/horizons");
-    },
-    "hz-col-add": (v) => addHzCol(v),
-    "hz-col-menu": (v, el) => { const [pid, cid] = v.split("|"), p = hzPage(pid), i = p.cols.findIndex(c => c.id === cid);
-      const swap = j => { [p.cols[i], p.cols[j]] = [p.cols[j], p.cols[i]]; render(); };
-      openMenu(el, [
-        { icon: "pencil", label: "Rename", run: () => focusEdit(`[data-edit="hz-col:${pid}:${cid}"]`) },
-        { icon: "text", label: "Edit subtitle", run: () => focusEdit(`[data-edit="hz-sub:${pid}:${cid}"]`) },
-        { icon: "plus", label: "Add element", run: () => hzAddBox(pid, cid) }, "-",
-        ...(i > 0 ? [{ icon: "arrow-left", label: "Move left", run: () => swap(i - 1) }] : []),
-        ...(i < p.cols.length - 1 ? [{ icon: "arrow-right", label: "Move right", run: () => swap(i + 1) }] : []),
-        { icon: "plus", label: "Add column to the right", run: () => addHzCol(pid, i + 1) },
-        ...(p.cols.length > 1 ? ["-", { icon: "trash-2", color: "var(--danger)", label: "Delete column", run: () => deleteHzCol(pid, cid) }] : [])]); },
+    newgoal: () => openCreate({ t: "goal", folder: ctxFolder() }),
+    "board-add": (v, el) => { const mk = t => { const b = newBoard(t); go("plan/boards/" + b.id); focusEdit(`[data-edit="board-name:${b.id}"]`); };
+      if (!el) return mk("kanban");
+      openMenu(el, [{ head: "New board" }, ...BOARD_TPLS.map(([t, icon, cols, name]) => ({ icon, label: name === "Goals" ? "Goals  ·  " + cols : cols, run: () => mk(t) }))]); },
+    "board-menu": (v, el) => boardMenu(el, v),
+    "bcol-add": (v) => { const b = board(v); if (!b) return; const c = { id: uid("bc"), name: "New column" }; b.cols.push(c); render(); focusEdit(`[data-edit="bcol-name:${b.id}:${c.id}"]`); },
+    "bcol-menu": (v, el) => { const [bid, cid] = v.split("|"); boardColMenu(el, bid, cid); },
+    "bcard-add": (v, el) => { const [bid, cid] = v.split("|"), b = board(bid); if (b) boardAddMenu(el, b, cid); },
+    "bk-edit": (v) => { S.bEdit = v.split("|")[1]; render(); bkFocus(); },
+    "bk-menu": (v, el) => { const [bid, kid] = v.split("|"); boardCardMenu(el, bid, kid); },
     "tm-open": (v) => openTimeDialog(null, v),
     "tm-menu": (v, el) => openMenu(el, [{ icon: "play", label: "Continue", run: () => tmContinue(v) }, { icon: "pencil", label: "Edit", run: () => openTimeDialog(null, v) },
       { icon: "copy-plus", label: "Duplicate", run: () => { const e = D.timeLog.find(x => x.id === v); if (e) { D.timeLog.push(Object.assign(JSON.parse(JSON.stringify(e)), { id: uid("tm") })); render(); } } }, "-", { icon: "trash-2", color: "var(--danger)", label: "Delete…", run: () => deleteTime(v) }]),
@@ -3143,7 +3395,7 @@
       openMenu(el, [{ icon: "circle-off", label: "No ToDo", check: !d.todo, run: () => { d.todo = null; redraw(); } }, "-", ...D.todos.filter(t => !t.done || t.id === d.todo).map(t => ({ icon: "circle", label: t.text, check: d.todo === t.id, run: () => { d.todo = t.id; if (!d.folder && t.folder) d.folder = t.folder; redraw(); } }))]); },
     "tm-add": (v) => { const [date, fid] = (v || "").split("|"); openTimeDialog(fid || null, null, date || null); },
     "tm-cont": (v) => tmContinue(v),
-    "tm-tab": (v) => { S.tmTab = v; store.set("tmTab", v); render(); },
+    "tm-tab": (v) => go("plan/time/" + v),
     "tm-more": () => { S.tmDays += 7; render(); },
     "tm-week": (v) => { S.tmWeek = v === "0" ? 0 : Math.max(0, S.tmWeek + +v); render(); },
     "tm-range": (v) => { S.tmRange = v; store.set("tmRange", v); render(); },
@@ -3157,10 +3409,7 @@
     "tm-away": (v) => { D.timer.start += +v; closeLayer(); render(); toast("Away time removed"); },
     "tm-save": () => saveTimeDialog(),
     "tm-del": (v) => deleteTime(v),
-    "pd-set": (v) => { const [k, val] = v.split("|"); syncPlanDraft(); S.pdraft[k] = val; redrawPlanDialog(); },
-    "pd-folder": (v, el) => { syncPlanDraft(); folderPicker(el, S.pdraft.folder, fid => { S.pdraft.folder = fid; redrawPlanDialog(); }); },
-    "pd-save": () => savePlanDialog(),
-    "tl-todo": (v) => openTodoDialog({}, v),
+    "tl-todo": (v) => openPanel("todo", v),
     "tl-layer": (v) => { S.tlLayers[v] = !S.tlLayers[v]; store.set("tlLayers", S.tlLayers); render(); },
     "tl-empty": () => { S.tlEmpty = !S.tlEmpty; store.set("tlEmpty", S.tlEmpty); render(); },
     "tl-add": (v, el) => tlAddMenu(el, v || null),
@@ -3172,17 +3421,33 @@
     // markers that share a spot: a menu to open one of them
     "tl-cl": (v, el) => openMenu(el, (tlClusters[+v] || []).map(p => ({ icon: p.k === "todo" ? (p.x.done ? "circle-check" : "circle") : p.k === "event" ? "calendar" : "repeat", label: tlTip(p).split("\n")[0], run: () => { const [n, arg] = tlAct(p).split(/:(.*)/); A[n](arg, el); } }))),
     // the folder's own page, on its Timeline tab
-    "tl-show": (v) => { if (!folder(v)) return; if (S.route !== "folder/" + v) go("folder/" + v); S.ftab = "timeline"; render(); },
+    "tl-show": (v) => { if (!folder(v)) return; if (S.route !== "folder/" + v) go("folder/" + v); S.ftab = modOn(folder(v).space, "projects") ? "timeline" : "list"; render(); },
     "deck-sr": (v, el) => { const k = D.decks.find(x => x.id === v); k && deckSrMenu(el, k); },
     // pick a folder for a deck; its reviews then show on that folder's timeline
     "deck-folder": (v, el) => { const k = D.decks.find(x => x.id === v); if (!k) return;
       folderPicker(el || document.querySelector(".content .ph"), k.folder || null, fid => { k.folder = fid; k.sr.on = true; if (k.sr.next < TODAY_ISO) k.sr.next = TODAY_ISO; if (fid) revealFolder(fid); render(); toast(fid ? `${k.name} reviews now show on ${folderName(fid)}` : `${k.name} removed from its folder`); }); },
-    "pd-trash": () => { const d = S.pdraft; S.pdraft = null; closeLayer(); trashItem(d.t, d.id); render(); },
     qc: (v, el) => quickCreate(el, v || ctxFolder()),
     qcfam: (v, el) => { const [fam, fid] = v.split("|"); quickCreate(el, fid, [fam]); },
     close: () => closeLayer(),
     create: () => submitCreate(),
-    "todo-edit": (v) => openTodoDialog({}, v),
+    "todo-edit": (v) => openPanel("todo", v),
+    "dp-close": () => closePanel(),
+    "dp-set": (v, el) => { const x = S.panel && todo(S.panel.id); if (!x) return;
+      if (v === "prio") todoPrioMenu(el, x); else if (v === "due") todoDueMenu(el, x); else if (v === "dur") todoDurMenu(el, x);
+      else if (v === "folder") folderPicker(el, x.folder || null, fid => moveItem("todo", x.id, fid));
+      else if (v === "space") spacePicker(el, x.space, sp => moveToSpace("todo", x.id, sp)); },
+    "dp-timer": () => { const x = S.panel && todo(S.panel.id); if (x) todoTimer(x); },
+    "dp-trash": () => { const x = S.panel && todo(S.panel.id); if (!x) return; S.panel = null; trashItem("todo", x.id); render(); },
+    "dg-set": (v, el) => { const g = S.panel && S.panel.t === "goal" && find("goal", S.panel.id); if (!g) return;
+      if (v === "conf") openMenu(el, GOAL_ST.map(([k, l, icon]) => ({ icon, color: GOAL_C[k], label: l, check: g.conf === k, run: () => { g.conf = k; render(); } })));
+      else if (v === "board") { const at = goalPlace(g); boardPicker(el, g.space, at && { b: at.b.id, c: at.k.col }, to => {
+        if (at) at.b.cards.splice(at.b.cards.indexOf(at.k), 1);
+        if (to) putOnBoard(to, "goal", g.id, g.space); render(); toast(to ? "On " + boardLabel(to) : at ? "Removed from " + at.b.name : "Not on a board"); }); }
+      else if (v === "folder") folderPicker(el, g.folder || null, fid => moveItem("goal", g.id, fid));
+      else if (v === "space") spacePicker(el, g.space, sp => moveToSpace("goal", g.id, sp)); },
+    "dg-trash": () => { const g = S.panel && find("goal", S.panel.id); if (!g) return; S.panel = null; trashItem("goal", g.id); render(); },
+    "gs-done": (v) => { const [gid, sid] = v.split("|"), g = find("goal", gid), s = g && (g.steps || []).find(x => x.id === sid); if (s) { s.done = !s.done; render(); } },
+    "gs-del": (v) => { const [gid, sid] = v.split("|"), g = find("goal", gid); if (g) { g.steps = (g.steps || []).filter(x => x.id !== sid); render(); } },
     "todo-done": (v) => { const t = todo(v); if (!t) return; t.done = !t.done; closeLayer(); render(); toast(t.done ? "ToDo done" : "ToDo reopened"); },
     toast: (v) => toast(v),
     upload: () => pickFiles(ctxFolder()),
@@ -3213,7 +3478,6 @@
     fmenu: (v, el) => folderMenu(el, v),
     fsettings: (v) => openFolderSettings(v),
     ftab: (v) => { S.ftab = v; render(); },
-    "elem-view": (v) => { S.elemView = v; store.set("elemView", v); render(); },
     "fd-save": () => saveFolderDialog(),
     "fd-icon": (v) => { S.fdraft.icon = v; delete S.fdraft.emoji; redrawFolderDialog(); },
     "fd-color": (v) => { S.fdraft.color = v === "none" ? "" : v; redrawFolderDialog(); },
@@ -3235,14 +3499,14 @@
       D.notes.unshift({ id, title: "Summary: " + s.title, body: s.points.map(x => "• " + x).join("\n"), labels: [], updated: "now", folder: null }); toast("Saved to Notes"); },
     "tutor-send": () => tutorAsk(document.getElementById("tutor-prompt").value),
     "tutor-clear": () => { D.tutorLog.length = 0; render(); },
-    "note-add": () => createItem("note"),
+    "note-add": () => openCreate({ t: "note", folder: null }),
     "note-labels": (v, el) => { const n = D.notes.find(x => x.id === v); n.labels = n.labels || [];
       openMenu(el, Object.keys(D.labels).map(l => ({ lead: `<span style="width:15px;display:grid;place-items:center"><span style="width:8px;height:8px;border-radius:99px;background:${D.labels[l]}"></span></span>`, label: l, check: n.labels.includes(l),
         run: () => { n.labels = n.labels.includes(l) ? n.labels.filter(x => x !== l) : n.labels.concat(l); n.updated = "now"; render(); } }))); },
     "note-menu": (v, el) => itemMenu(el, "note", v),
     "note-new-menu": (v, el) => openMenu(el, [
       { icon: "file-text", label: "Blank note", run: () => A["note-add"]() },
-      { icon: "layout-template", label: "Meeting notes template", run: () => { A["note-add"](); const n = D.notes[0]; n.title = "Meeting notes " + TODAY.getDate() + " " + MONTHS[TODAY.getMonth()]; n.body = "Attendees:\nAgenda:\nDecisions:\nNext steps:"; render(); } }]),
+      { icon: "layout-template", label: "Meeting notes template", run: () => { const n = { id: uid("n"), title: "", body: "", labels: [], updated: "now", folder: null }; D.notes.unshift(n); S.openFolders.add("x-notes"); go("work/notes/" + n.id); n.title = "Meeting notes " + TODAY.getDate() + " " + MONTHS[TODAY.getMonth()]; n.body = "Attendees:\nAgenda:\nDecisions:\nNext steps:"; render(); } }]),
     "notes-filter": (v, el) => openMenu(el, [{ icon: "list", label: "All labels", check: !S.notesLabel, run: () => { S.notesLabel = null; render(); } }, "-"].concat(Object.keys(D.labels).map(l => ({ lead: `<span style="width:15px;display:grid;place-items:center"><span style="width:8px;height:8px;border-radius:99px;background:${D.labels[l]}"></span></span>`, label: l, check: S.notesLabel === l, run: () => { S.notesLabel = l; render(); } })))),
     "notes-clear": () => { S.notesLabel = null; render(); },
     "notes-more": (v, el) => openMenu(el, [{ icon: "plus", label: "New note", run: () => A["note-add"]() }, { icon: "link", label: "Copy link to collection", run: () => toast("Link copied") }]),
@@ -3256,10 +3520,7 @@
         D.canvases.splice(D.canvases.indexOf(b) + 1, 0, { id: "b" + s, name: b.name + " (copy)", updated: "now", folder: b.folder || null, items: b.items.map((c, n) => Object.assign({}, c, { id: "cv" + s + n })) }); render(); toast("Canvas duplicated"); } },
       { icon: "folder-input", label: "Move to folder…", run: () => A.move("canvas|" + v, el) }, "-",
       { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => { trashItem("canvas", v); S.route === "work/canvas/" + v ? go("work/canvas") : render(); } }]),
-    "canvas-add": () => createItem("canvas"),
-    "sticky-add": () => { const id = "s" + Date.now().toString(36); D.stickies.unshift({ id, text: "", color: "amber", updated: "now", folder: null }); render(); setTimeout(() => { const el = document.querySelector("[data-edit=\"sticky:" + id + "\"]"); el && el.focus(); }); },
-    "sticky-del": (v) => { trashItem("sticky", v); render(); },
-    "sticky-color": (v, el) => openMenu(el, Object.keys(STICKY_COLORS).map(k => ({ lead: `<span style="width:15px;display:grid;place-items:center"><span style="width:10px;height:10px;border-radius:3px;background:${STICKY_COLORS[k][1]}"></span></span>`, label: k[0].toUpperCase() + k.slice(1), check: D.stickies.find(s => s.id === v).color === k, run: () => { D.stickies.find(s => s.id === v).color = k; render(); } }))),
+    "canvas-add": () => openCreate({ t: "canvas", folder: null }),
     tfold: (v) => { S.openFolders.has(v) ? S.openFolders.delete(v) : S.openFolders.add(v); store.set("openFolders", [...S.openFolders]); render(); },
     newfolder: (v) => createItem("folder", v || null),
     newcollection: () => { const id = uid("kb"); D.knowledge.push({ id, name: "New collection", files: [] }); S.openFolders.add(id); S.closedSecs.delete("kbase"); render(); toast("Collection created"); },
@@ -3277,44 +3538,46 @@
       { icon: "x", label: "Close", run: () => { S.asst.open = false; render(); } }]),
     todo: (v) => { const t = todo(v); if (t) { t.done = !t.done; render(); } },
     "todo-del": (v) => { trashItem("todo", v); render(); },
-    "ib-open": (v) => { const m = D.inbox.find(x => x.id === +v); m.unread = false; if (m.todo) go("pin/todos"); else if (m.link) go(m.link); else render(); },
-    "ib-read": (v) => { const m = D.inbox.find(x => x.id === +v); m.unread = !m.unread; render(); },
-    "ib-done": (v) => { const m = D.inbox.find(x => x.id === +v); m.done = true; m.unread = false; render(); toast("Notification cleared"); },
-    "ib-restore": () => { D.inbox.forEach(m => m.done = false); render(); },
-    "ibx-t": (v) => { S.ibxT = v; render(); },
-    "ibx-n": (v) => { S.ibxN = v; render(); },
-    // from the greeting or a tile: switch the tab, then scroll to its card (or open the full page when the card is hidden)
-    "ibx-all": () => { S.ibxAll = true; render(); },
     "rev-open": (v) => openRev(v),
+    "ibx-type": (v) => { const F = ibxFilter(); F.types[v] = !F.types[v]; ibxSet(); },
+    "ibx-folder": (v, el) => ibxFolderMenu(el),
+    "ibx-order": (v) => { ibxFilter().order = v; ibxSet(); },
+    "ibx-reset": () => { const F = ibxFilter(); F.types = { todo: true, event: true, goal: true }; F.folder = ""; ibxSet(); },
     "rev-done": (v) => revDone(v),
     "rev-later": (v) => openReschedule(v),
     "rv-quick": (v) => { const i = layer && layer.querySelector("#rv-date"); if (i) i.value = addIso(TODAY_ISO, +v); },
     "rv-save": () => saveReschedule(),
-    "ibx-go": (v) => {
-      const [k, tab] = v.split(":"), id = k === "w" ? tab : k === "t" ? "todos" : "notes";
-      if (k === "w") { if (!S.ibx.some(w => w.id === id && w.on)) return toast(IBX_W[id][0] + " is hidden. Turn it on in Customize."); const el = document.getElementById("ibx-w-" + id); return el && el.scrollIntoView({ behavior: "smooth", block: "start" }); }
-      if (k === "t") S.ibxT = tab; else S.ibxN = tab;
-      if (!S.ibx.some(w => w.id === id && w.on)) return k === "t" ? go("pin/todos") : toast("Notifications are hidden. Turn them on in Customize.");
-      render(); const el = document.getElementById("ibx-w-" + id); el && el.scrollIntoView({ behavior: "smooth", block: "start" });
-    },
-    "ibx-custom": () => { S.ibx = S.ibx || ibxLoad(); openLayer(ibxCustomHtml()); },
-    "ibc-move": (v) => { const [i, d] = v.split("|").map(Number), j = i + d; if (j < 0 || j >= S.ibx.length) return; [S.ibx[i], S.ibx[j]] = [S.ibx[j], S.ibx[i]]; ibxSave(); },
-    "ibc-size": (v) => { const [i, size] = v.split("|"); S.ibx[+i].size = size; ibxSave(); },
-    "ibc-on": (v) => { S.ibx[+v].on = !S.ibx[+v].on; ibxSave(); },
-    "ibc-rows": (v) => { S.ibxRows = +v; ibxSave(); },
-    "ibc-reset": () => { S.ibx = ibxDefault(); S.ibxRows = 6; ibxSave(); },
-    readall: () => { D.inbox.forEach(m => m.unread = false); render(); toast("All notifications marked read"); },
     pref: (k) => { S.prefs[k] = !S.prefs[k]; render(); },
     savews: () => { const v = document.getElementById("wsname").value.trim(); if (v) { D.workspace.name = v; D.workspace.initial = v[0].toUpperCase(); } render(); toast("Workspace saved"); },
     ask: (v) => ask(v),
     send: () => { const p = document.getElementById("prompt"); ask(p.value); },
-    wsmenu: (v, el) => openMenu(el, [{ lead: `<span class="ws-logo" style="width:16px;height:16px;font-size:9px;border-radius:4px">${D.workspace.initial}</span>`, label: D.workspace.name, check: true }, "-", { icon: "settings", label: "Workspace settings", run: () => go("settings/general") }, { icon: "users", label: "Invite members", run: () => go("settings/members") }, "-", { icon: "panel-left", label: "Collapse sidebar", kbd: ["["], run: () => A.collapse() }]),
-    usermenu: (v, el) => openMenu(el, [{ icon: "user-round", label: "Profile", run: () => go("settings/profile") }, { icon: "palette", label: "Preferences", run: () => go("settings/preferences") }, { icon: "keyboard", label: "Keyboard shortcuts", run: openShortcuts }, "-", { icon: "log-out", label: "Sign out", run: () => toast("Signed out (prototype)") }]),
+    // the space switcher: Start, every space, a new one; then the open space's own settings and the workspace's
+    wsmenu: (v, el) => openMenu(el, [
+      { lead: START_TILE(16), label: "Start", check: !S.space, kbd: S.space ? ["0"] : null, run: () => go("start") },
+      { head: "Spaces" },
+      ...D.spaces.map(s => ({ lead: spaceTile(s, 16), label: s.name, check: S.space === s.id, run: () => A.space(s.id) })),
+      { icon: "plus", label: "New space…", run: () => openSpaceDialog(null) },
+      "-",
+      { icon: "settings", label: "Settings", run: () => go(S.space ? "settings/space/" + S.space : "settings/general") },
+      { icon: "users", label: "Invite members", run: () => go("settings/members") },
+      "-", { icon: "panel-left", label: "Collapse sidebar", kbd: ["["], run: () => A.collapse() }]),
+    usermenu: (v, el) => openMenu(el, [{ icon: "user-round", label: "Profile", run: () => go("settings/profile") }, { icon: "palette", label: "Preferences", run: () => go("settings/preferences") }, { icon: "settings", label: "Settings", kbd: [","], run: () => go("settings/general") }, { icon: "keyboard", label: "Keyboard shortcuts", run: openShortcuts }, "-", { icon: "log-out", label: "Sign out", run: () => toast("Signed out (prototype)") }]),
     "d-prio": (v, el) => openMenu(el, D.priorities.map(p => ({ icon: p.icon, color: p.color, label: p.name, check: S.draft.prio === p.id, run: () => { S.draft.prio = p.id; refreshDraftChips(); } }))),
     "d-due": (v, el) => openMenu(el, [["Today", 0], ["Tomorrow", 1], ["In 3 days", 3], ["Next week", 7]].map(([l, n]) => ({ icon: "calendar", label: l + "  ·  " + plusDays(n), check: S.draft.due === plusDays(n), run: () => { S.draft.due = plusDays(n); refreshDraftChips(); } })).concat(["-", { icon: "calendar-x", label: "No date", check: !S.draft.due, run: () => { S.draft.due = null; refreshDraftChips(); } }])),
     "d-dur": (v, el) => openMenu(el, DUR_OPTS.map(m => ({ icon: "timer", label: fmtDur(m), check: S.draft.dur === m, run: () => { S.draft.dur = m; refreshDraftChips(); } })).concat(["-", { icon: "timer-off", label: "No duration", check: !S.draft.dur, run: () => { S.draft.dur = null; refreshDraftChips(); } }])),
-    "d-folder": (v, el) => folderPicker(el, S.draft.folder, fid => { S.draft.folder = fid; refreshDraftChips(); }),
+    "d-folder": (v, el) => folderPicker(el, S.draft.folder, fid => { S.draft.folder = fid; if (fid && folder(fid)) S.draft.space = folder(fid).space; refreshDraftChips(); }),
     "d-more": (v, el) => { S.draft.more = !S.draft.more; el.classList.toggle("on", S.draft.more); },
+    "nd-type": (v) => setCreateType(v),
+    "nd-evmore": () => { // the full event editor (repeat, guests, reminders), with what was typed so far
+      syncCreate(); const d = S.draft, st = d.start ? inputToMin(d.start) : null, all = st == null;
+      const ev = newEvent({ type: "event", date: d.date || TODAY_ISO, start: all ? 0 : st, end: all ? 0 : Math.min(1440, st + (d.evdur || CP().duration)), allDay: all, folder: d.folder }, (d.name || "").trim());
+      S.draft = null; closeLayer(); openEditor(null, ev);
+    },
+    "nd-space": (v, el) => openMenu(el, D.spaces.map(sp => ({ lead: spaceTile(sp, 16), label: sp.name, check: sp.id === S.draft.space, run: () => { syncCreate(); S.draft.space = sp.id; const f = folder(S.draft.folder); if (f && f.space !== sp.id) S.draft.folder = null; refreshDraftChips(); } }))),
+    "nd-board": (v, el) => { syncCreate(); const d = S.draft; boardPicker(el, d.space, draftBoard(d), at => { d.board = at; refreshDraftChips(); }); },
+    "nd-set": (v) => { const [k, val] = v.split("|"); syncCreate(); S.draft[k] = val; refreshDraftChips(); },
+    "nd-conf": (v, el) => openMenu(el, GOAL_ST.map(([k, l, icon]) => ({ icon, color: GOAL_C[k], label: l, check: S.draft.conf === k, run: () => { syncCreate(); S.draft.conf = k; refreshDraftChips(); } }))),
+    "nd-evdur": (v, el) => openMenu(el, DUR_OPTS.map(m => ({ icon: "timer", label: fmtDur(m), check: S.draft.evdur === m, run: () => { syncCreate(); S.draft.evdur = m; refreshDraftChips(); } }))),
   };
   Object.assign(A, CAL_A);
 
@@ -3330,12 +3593,19 @@
     A[name] && A[name](val, el);
   });
 
-  // right-click on any element or folder opens its actions menu (text fields keep the browser menu)
+  // right-click on any element or folder opens its actions menu (text fields keep the browser menu); so does a page in the sidebar,
+  // a card or a board
   document.addEventListener("contextmenu", e => {
+    if (e.target.closest("[contenteditable='true'],input,textarea")) return;
+    const at = { getBoundingClientRect: () => ({ left: e.clientX, top: e.clientY, bottom: e.clientY }) };
+    const nv = e.target.closest("[data-nav]"), bk = e.target.closest("[data-bcard]"), bm = e.target.closest("[data-bmenu]");
+    if (nv) { e.preventDefault(); return navMenu(at, nv.dataset.nav); }
+    if (bk) { e.preventDefault(); const [bid, kid] = bk.dataset.bcard.split("|"); return boardCardMenu(at, bid, kid); }
+    if (bm) { e.preventDefault(); return boardMenu(at, bm.dataset.bmenu); }
     const el = e.target.closest("[data-drag]");
-    if (!el || e.target.closest("[contenteditable='true'],input,textarea")) return;
+    if (!el) return;
     e.preventDefault();
-    const [t, id] = el.dataset.drag.split(":"), at = { getBoundingClientRect: () => ({ left: e.clientX, top: e.clientY, bottom: e.clientY }) };
+    const [t, id] = el.dataset.drag.split(":");
     t === "folder" ? folderMenu(at, id) : itemMenu(at, t, id);
   });
   // drag elements or folders onto a folder row (sidebar, folder page, timelines) to move them there
@@ -3361,36 +3631,92 @@
     const [t, id] = dragKey.split(":"), fid = el.dataset.drop || null; dragKey = null;
     t === "folder" ? moveFolder(id, fid) : moveItem(t, id, fid);
   });
-  // horizon pages: drag a card into another column or to another place in its own, or any element in from the sidebar; a line shows where it will land
-  const hzSlot = document.createElement("div"); hzSlot.className = "hz-slot";
-  const hzDraggable = key => key.startsWith("box:") || (TYPES[key.split(":")[0]] && !key.startsWith("hzpage:")); // a horizon page doesn't go on a horizon page
-  // a text box is dragged from anywhere like any card; a click starts writing, at the spot clicked, and only then dragging selects text
-  function hzBoxEdit(el, x, y) {
-    el.setAttribute("contenteditable", "true"); el.focus();
-    const r = x != null && document.caretRangeFromPoint(x, y), s = getSelection();
-    if (r && el.contains(r.startContainer)) { s.removeAllRanges(); s.addRange(r); } else { s.selectAllChildren(el); s.collapseToEnd(); }
-  }
-  document.addEventListener("click", e => { const el = e.target.closest && e.target.closest(".hz-box-text"); if (el && !el.isContentEditable) hzBoxEdit(el, e.clientX, e.clientY); });
-  document.addEventListener("mousedown", e => {
-    const box = e.target.closest && e.target.closest(".hz-box-text[contenteditable='true']"), card = box && box.closest(".hz-card"); if (!card) return;
-    card.setAttribute("draggable", "false"); addEventListener("mouseup", () => card.setAttribute("draggable", "true"), { once: true });
-  });
-  const hzClear = () => { hzSlot.remove(); document.querySelectorAll(".hz-over").forEach(x => x.classList.remove("hz-over")); };
-  document.addEventListener("dragover", e => {
-    const col = dragKey && hzDraggable(dragKey) && e.target.closest && e.target.closest("[data-hzcol]"); if (!col) return;
-    e.preventDefault(); e.dataTransfer.dropEffect = "move";
-    if (!col.classList.contains("hz-over")) { hzClear(); col.classList.add("hz-over"); }
-    const next = [...col.querySelectorAll(".hz-card:not(.drag-src)")].find(c => { const r = c.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; }) || col.querySelector(".hz-add");
-    if (hzSlot.nextElementSibling !== next) col.insertBefore(hzSlot, next);
-  });
-  document.addEventListener("dragleave", e => { const col = dragKey && e.target.closest && e.target.closest("[data-hzcol]"); if (col && !col.contains(e.relatedTarget)) hzClear(); });
-  document.addEventListener("dragend", hzClear);
+  // a folder or an element dropped on a space's card on Start moves to that space
+  const spaceDrop = e => { const el = dragKey && e.target.closest && e.target.closest("[data-drop-space]"), t = dragKey && dragKey.split(":")[0]; return el && (t === "folder" || TYPES[t]) ? el : null; };
+  document.addEventListener("dragover", e => { const el = spaceDrop(e); if (!el) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; el.classList.add("drop-hi"); });
+  document.addEventListener("dragleave", e => { const el = e.target.closest && e.target.closest("[data-drop-space]"); if (el && !el.contains(e.relatedTarget)) el.classList.remove("drop-hi"); });
   document.addEventListener("drop", e => {
-    const col = dragKey && hzDraggable(dragKey) && e.target.closest && e.target.closest("[data-hzcol]"); if (!col) return;
-    e.preventDefault();
-    const [t, id] = dragKey.split(":"), next = hzSlot.parentNode === col && hzSlot.nextElementSibling, b = next && next.classList.contains("hz-card") ? next.dataset.drag.split(":") : null;
-    dragKey = null; hzClear();
-    hzPut(t, id, curHzPage().id, col.dataset.hzcol, b && hzFind(b[0], b[1]));
+    const el = spaceDrop(e); if (!el) return;
+    e.preventDefault(); el.classList.remove("drop-hi");
+    const [t, id] = dragKey.split(":"); dragKey = null;
+    moveToSpace(t, id, el.dataset.dropSpace);
+  });
+  // sidebar: drag a page to a new place in its group, into the pinned group (pins it), or out of it into its own area (unpins it)
+  let navDrag = null;
+  const navClear = () => document.querySelectorAll(".nv-ins-top,.nv-ins-bot,.nv-over").forEach(x => x.classList.remove("nv-ins-top", "nv-ins-bot", "nv-over"));
+  const navSpot = e => {
+    const grp = navDrag && e.target.closest && e.target.closest("[data-navgrp]"); if (!grp) return null;
+    const g = grp.dataset.navgrp, p = pageByKey(navDrag), from = D.nav.pinned.includes(navDrag) ? "pinned" : p.area;
+    if (g !== "pinned" && g !== p.area) return null; // a page only goes to the top or back to its own area
+    const rows = [...grp.querySelectorAll(":scope > [data-nav], :scope > .tree > [data-nav]")].filter(x => x.dataset.nav !== navDrag);
+    const before = rows.find(x => { const r = x.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+    return { grp, g, from, before, last: rows[rows.length - 1] };
+  };
+  document.addEventListener("dragstart", e => {
+    const el = e.target.closest && e.target.closest("[data-nav]"); if (!el) return;
+    navDrag = el.dataset.nav; e.dataTransfer.effectAllowed = "move";
+    try { e.dataTransfer.setData("text/plain", navDrag); } catch (err) {}
+    setTimeout(() => el.classList.add("drag-src"));
+  });
+  document.addEventListener("dragover", e => {
+    const s = navSpot(e); if (!s) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = "move"; navClear(); s.grp.classList.add("nv-over");
+    if (s.before) s.before.classList.add("nv-ins-top"); else if (s.last) s.last.classList.add("nv-ins-bot");
+  });
+  document.addEventListener("drop", e => {
+    const s = navSpot(e); if (!s) return;
+    e.preventDefault(); navClear();
+    const k = navDrag, ref = s.before ? s.before.dataset.nav : s.last ? s.last.dataset.nav : null, after = !s.before; navDrag = null;
+    if (s.g !== s.from) return navPin(k, s.g === "pinned", ref, after);
+    if (ref) { navPlace(k, ref, after); render(); }
+  });
+  document.addEventListener("dragend", () => { navDrag = null; navClear(); });
+
+  // boards: drag a card within its column or into another one; a line shows where it lands
+  let bkDrag = null;
+  const bkClear = () => document.querySelectorAll(".bk-ins-top,.bk-ins-bot,.bd-over").forEach(x => x.classList.remove("bk-ins-top", "bk-ins-bot", "bd-over"));
+  const bkSpot = e => {
+    const col = bkDrag && e.target.closest && e.target.closest("[data-bcol]"); if (!col || col.dataset.bcol.split("|")[0] !== bkDrag.split("|")[0]) return null;
+    const cards = [...col.querySelectorAll("[data-bcard]")].filter(x => x.dataset.bcard !== bkDrag);
+    const before = cards.find(x => { const r = x.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+    return { col, before, last: cards[cards.length - 1] };
+  };
+  document.addEventListener("dragstart", e => {
+    const el = e.target.closest && e.target.closest("[data-bcard]"); if (!el || el.getAttribute("draggable") !== "true") return;
+    bkDrag = el.dataset.bcard; e.dataTransfer.effectAllowed = "move";
+    try { e.dataTransfer.setData("text/plain", bkDrag); } catch (err) {}
+    setTimeout(() => el.classList.add("drag-src"));
+  });
+  document.addEventListener("dragover", e => {
+    const s = bkSpot(e); if (!s) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = "move"; bkClear(); s.col.classList.add("bd-over");
+    if (s.before) s.before.classList.add("bk-ins-top"); else if (s.last) s.last.classList.add("bk-ins-bot");
+  });
+  document.addEventListener("drop", e => {
+    const s = bkSpot(e); if (!s) return;
+    e.preventDefault(); bkClear();
+    const [bid, kid] = bkDrag.split("|"), b = board(bid), k = b && b.cards.find(x => x.id === kid); bkDrag = null; if (!k) return;
+    b.cards.splice(b.cards.indexOf(k), 1); k.col = s.col.dataset.bcol.split("|")[1];
+    const ref = s.before && b.cards.find(x => x.id === s.before.dataset.bcard.split("|")[1]);
+    b.cards.splice(ref ? b.cards.indexOf(ref) : b.cards.length, 0, k);
+    render();
+  });
+  document.addEventListener("dragend", () => { bkDrag = null; bkClear(); });
+  // a text card saves when it loses the focus; one left empty goes away
+  document.addEventListener("focusout", e => {
+    if (e.target.id !== "bk-edit") return;
+    const [bid, kid] = e.target.dataset.bk.split("|"), b = board(bid), k = b && b.cards.find(x => x.id === kid), card = e.target.closest(".bd-card");
+    S.bEdit = null; if (!k) return;
+    k.text = e.target.value.trim();
+    if (!k.text) { b.cards.splice(b.cards.indexOf(k), 1); const n = card && card.closest(".bd-col") && card.closest(".bd-col").querySelector(".bd-count"); if (n) n.textContent = Math.max(0, +n.textContent - 1); card && card.remove(); }
+    else if (card) card.outerHTML = boardCard(b, k);
+    save();
+  });
+
+  // a goal's target date is picked right in the details panel
+  document.addEventListener("change", e => {
+    const id = e.target.dataset && e.target.dataset.goalTarget, g = id && find("goal", id); if (!g) return;
+    if (e.target.value) g.target = e.target.value; else { delete g.target; delete g.targetTime; }
     render();
   });
 
@@ -3417,57 +3743,62 @@
   });
 
   // keep the assistant draft across re-renders
-  document.addEventListener("input", e => { if (e.target.id === "asst-prompt") S.asst.draft = e.target.value; if (e.target.id === "dump-text") S.dump.text = e.target.value; });
+  document.addEventListener("input", e => { const ed = e.target.dataset && e.target.dataset.edit || ""; if (ed.startsWith("goal-title:")) document.querySelectorAll(`[data-gt="${ed.slice(11)}"]`).forEach(n => n.textContent = e.target.innerText.trim()); if (ed.startsWith("todo-text:")) document.querySelectorAll(`[data-tt="${ed.slice(10)}"]`).forEach(n => n.textContent = e.target.innerText.trim());
+    if (e.target.id === "asst-prompt") S.asst.draft = e.target.value; if (e.target.id === "dump-text") S.dump.text = e.target.value; });
 
   // inline edits (titles, descriptions, notes) save on blur
   document.addEventListener("focusout", e => {
     const el = e.target.closest && e.target.closest("[data-edit]");
     if (!el) return;
     const [kind, id, n] = el.dataset.edit.split(":"), text = el.innerText.trim();
-    // horizon page / column names and subtitles; textContent because column names are shown upper-case; an empty name keeps the old one
-    if (kind === "hz-box") { el.removeAttribute("contenteditable"); const o = hzFind("box", id); if (o) { o.text = text; save(); } return; }
-    if (kind === "hz-page" || kind === "hz-col" || kind === "hz-sub") {
-      const p = D.hzPages.find(x => x.id === id), c = p && p.cols.find(x => x.id === n), val = el.textContent.replace(/\s+/g, " ").trim();
-      if (!p || (kind !== "hz-page" && !c)) return;
-      if (kind === "hz-sub") c.sub = val;
-      else if (val) { if (kind === "hz-page") p.name = val; else c.name = val; }
-      el.textContent = kind === "hz-page" ? p.name : kind === "hz-col" ? c.name : c.sub;
-      if (kind === "hz-page") el.removeAttribute("contenteditable");
-      if (kind === "hz-page") document.querySelectorAll(`.sidebar [data-a="go:plan/horizons/${id}"] .lbl`).forEach(l => l.textContent = p.name);
-      save(); return;
+    if (kind === "goal-title" || kind === "goal-desc" || kind === "goal-step") { // a goal from the details panel; an empty title keeps the old one
+      const g = find("goal", id); if (!g) return;
+      if (kind === "goal-title") { if (text) g.title = text; else el.textContent = g.title; }
+      else if (kind === "goal-desc") g.desc = text;
+      else { const s = (g.steps || []).find(x => x.id === n); if (s) { if (text) s.text = text; else g.steps.splice(g.steps.indexOf(s), 1); } }
     }
     if (kind === "note-title" || kind === "note-body") { // update the list row in place (no re-render, so the next click still lands)
       const note = D.notes.find(x => x.id === id); if (!note) return;
       note[kind === "note-title" ? "title" : "body"] = text; note.updated = "now";
       if (kind === "note-title") document.querySelectorAll(`[data-note-title="${id}"], .sidebar [data-a="go:work/notes/${id}"] .lbl`).forEach(el => el.textContent = text || "Untitled");
     }
-    if (kind === "canvas") { const c = cvFind(id); if (c) c.text = text; }
-    if (kind === "sticky") {
-      const s = D.stickies.find(x => x.id === id); if (!s) return;
-      s.text = text; s.updated = "now";
-      document.querySelectorAll(`.sidebar [data-a="go:work/stickies/${id}"] .lbl`).forEach(el => el.textContent = stickyLabel(s));
+    if (kind === "todo-text") { // an empty title keeps the old one; calendar blocks of the ToDo carry its title
+      const t = todo(id); if (!t) return;
+      if (text) { t.text = text; D.events.forEach(ev => { if (ev.todo === id) ev.title = text; }); } else el.textContent = t.text;
     }
+    if (kind === "canvas") { const c = cvFind(id); if (c) c.text = text; }
+    if (kind === "board-name") { const b = board(id); if (b) { if (text) b.name = text; else el.textContent = b.name; document.querySelectorAll(`.sidebar [data-a="go:plan/boards/${id}"] .lbl`).forEach(x => x.textContent = b.name); } }
+    if (kind === "bcol-name") { const b = board(id), c = b && b.cols.find(x => x.id === n); if (c) { if (text) c.name = text; else el.textContent = c.name; } }
     save();
   });
 
   document.addEventListener("keydown", e => {
     const typing = /INPUT|TEXTAREA/.test(e.target.tagName) || e.target.isContentEditable;
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); layer ? closeLayer() : openPalette(); return; }
-    if (e.key === "Escape") { if (menuEl) closeMenu(); else if (layer) closeLayer(); else if (calPop) closeCalPop(); else if (typing) e.target.blur(); return; }
+    if ((e.metaKey || e.ctrlKey) && /^[ks]$/.test(e.key.toLowerCase())) { e.preventDefault(); layer ? closeLayer() : openPalette(); return; }
+    if (e.key === "Escape") { if (menuEl) closeMenu(); else if (layer) closeLayer(); else if (calPop) closeCalPop(); else if (typing) e.target.blur(); else if (S.panel) closePanel(); return; }
+    if (e.altKey && layer && S.draft && layer.querySelector(".nd") && /^Digit[1-9]$/.test(e.code)) { e.preventDefault(); const T = newTypes(S.draft.space)[+e.code.slice(5) - 1]; if (T) setCreateType(T[0]); return; }
+    if (e.key === "Enter" && e.target.dataset && /^todo-text:/.test(e.target.dataset.edit || "")) { e.preventDefault(); e.target.blur(); return; }
+    if (e.target.id === "gs-new" && e.key === "Enter") { // a new milestone; the field stays ready for the next one
+      e.preventDefault(); const g = find("goal", e.target.dataset.goal), text = e.target.value.trim();
+      if (g && text) { (g.steps = g.steps || []).push({ id: uid("gs"), text, done: false }); render(); const n = document.getElementById("gs-new"); n && n.focus(); }
+      return;
+    }
+    if (e.key === "Enter" && e.target.dataset && /^(goal-title|goal-step|board-name|bcol-name):/.test(e.target.dataset.edit || "")) { e.preventDefault(); e.target.blur(); return; }
+    if (e.target.id === "bk-edit" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.blur(); return; }
+    if (e.target.id === "sp-name" && e.key === "Enter") { e.preventDefault(); e.target.blur(); return; }
     if (layer && layer.querySelector(".cal-ed") && ((e.metaKey || e.ctrlKey) && e.key === "Enter" || (e.target.id === "ce-title" && e.key === "Enter"))) { e.preventDefault(); saveEd(); return; }
-    if ((e.key === "Enter" || e.key === " ") && e.target.classList && e.target.classList.contains("hz-switch")) { e.preventDefault(); e.target.click(); return; }
-    if (e.key === "Enter" && !(e.shiftKey && /^hz-box/.test((e.target.dataset || {}).edit || "")) && e.target.dataset && /^hz-/.test(e.target.dataset.edit || "")) { e.preventDefault(); e.target.blur(); return; } // horizon names are single-line; a text box takes Shift + Enter
     if (layer && S.tdraft && layer.querySelector("#tm-note") && e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); saveTimeDialog(); return; }
     if (e.target.id === "ce-guest" && (e.key === "Enter" || e.key === ",")) { e.preventDefault(); syncEd(); addGuest(e.target.value); return; }
     if (e.target.id === "cd-h" && e.key === "Enter") { e.preventDefault(); A["cal-tdur"]("custom"); return; }
     if (e.target.id === "cq-title" && e.key === "Enter") { e.preventDefault(); saveQuick(); return; }
     if (e.target.id === "cc-name" && e.key === "Enter") { e.preventDefault(); saveCalDialog(); return; }
+    if (e.target.id === "sd-name" && e.key === "Enter") { e.preventDefault(); saveSpaceDialog(); return; }
+    if ((e.key === "Enter" || e.key === " ") && e.target.classList && e.target.classList.contains("st-space")) { e.preventDefault(); e.target.click(); return; }
     if (layer && S.rev && layer.querySelector(".rv") && e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); saveReschedule(); return; }
     if (e.target.id === "gd-date" && e.key === "Enter") { e.preventDefault(); A["cal-gd"](); return; }
     if (e.target.id === "cal-q" && e.key === "Enter") { e.preventDefault(); return; }
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && layer && S.draft && layer.querySelector("#dtitle")) { submitCreate(); return; }
     if (e.target.id === "fd-name" && e.key === "Enter") { e.preventDefault(); saveFolderDialog(); return; }
-    if (layer && S.pdraft && layer.querySelector("#pd-name") && ((e.metaKey || e.ctrlKey) && e.key === "Enter" || (e.target.id === "pd-name" && e.key === "Enter"))) { e.preventDefault(); savePlanDialog(); return; }
     if (e.target.id === "prompt" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(e.target.value); return; }
     if (e.target.id === "tutor-prompt" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); tutorAsk(e.target.value); return; }
     if (e.target.id === "asst-prompt" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); askPanel(e.target.value); return; }
@@ -3486,10 +3817,10 @@
       const n = "abcd".indexOf(e.key.toLowerCase()); if (n >= 0 && S.practice.picked === null && S.practice.qs[S.practice.i]) { A.pick(n); return; }
       if (e.key === "Enter" && S.practice.picked !== null) { A["practice-next"](); return; }
     }
-    if (e.key === "c") { e.preventDefault(); quickCreate(); }
-    else if (e.key === "a") { e.preventDefault(); A["asst-toggle"](); }
+    if (e.key === "c") { e.preventDefault(); openCreate(); }
     else if (e.key === "[") { S.collapsed = !S.collapsed; render(); }
-    else if (/^[1-5]$/.test(e.key)) A.product(["plan", "work", "wiki", "files", "ai"][+e.key - 1]);
+    else if (e.key === "0") go("start");
+    else if (/^[1-9]$/.test(e.key)) { const sp = D.spaces[+e.key - 1]; if (sp) A.space(sp.id); }
     else if (e.key === ",") A.product("settings");
   });
 
@@ -3518,5 +3849,8 @@
   document.addEventListener("input", e => { if (e.target.id === "tm-q") { D.timer.note = e.target.value; save(); } });
   document.addEventListener("keydown", e => { if (e.target.id === "tm-q" && e.key === "Enter") { e.preventDefault(); if (D.timer.running) e.target.blur(); else tmStart(); } });
 
+  // a saved space that is gone means Start; a page that needs a space opens in its own (or the last one)
+  if (S.route === "start" || (S.space && !spaceById(S.space))) S.space = null;
+  if (!S.space && !/^(start|pin|settings)$/.test(S.route.split("/")[0])) S.space = routeSpace(S.route) || lastSpaceId();
   render();
 })();

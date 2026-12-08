@@ -1,6 +1,6 @@
 // Data for the Chameleon workspace prototype (starts empty)
-// Every element lives in at most one folder (`folder`); folders form one global tree (`parent`).
-// Families: plan = todos, events, goals (horizons) · content = notes, canvases, stickies, decks, horizon pages, files, chats.
+// Every element lives in at most one folder (`folder`); folders form a tree (`parent`), split into spaces at the top level.
+// Families: plan = todos, events, goals · content = notes, canvases, decks, files, chats.
 window.DATA = {
   version: 4, // bump when the shape changes; older saved data in localStorage is then ignored
   workspace: { name: "Chameleon", initial: "C", plan: "Business trial" },
@@ -10,8 +10,8 @@ window.DATA = {
   },
   priorities: [
     { id: 0, name: "No priority", icon: "ellipsis", color: "var(--text-tertiary)" },
-    { id: 1, name: "Urgent", icon: "circle-alert", color: "var(--danger)" },
-    { id: 2, name: "High", icon: "signal-high", color: "var(--warning)" },
+    { id: 1, name: "Urgent", icon: "circle-alert", color: "var(--text-primary)" },
+    { id: 2, name: "High", icon: "signal-high", color: "var(--text-secondary)" },
     { id: 3, name: "Medium", icon: "signal-medium", color: "var(--text-secondary)" },
     { id: 4, name: "Low", icon: "signal-low", color: "var(--text-tertiary)" },
   ],
@@ -20,21 +20,21 @@ window.DATA = {
     Enhancement: "var(--violet-500)", Integrations: "var(--amber-500)", Bug: "var(--red-500)",
     Mobile: "var(--blue-500)", AI: "var(--green-500)",
   },
-  // global folder tree; kb: true/false overrides the parent, missing = inherited
+  // spaces, one per area of life: { id, name, icon, color }; empty = the app makes a first one that holds everything
+  // top-level folders and elements without a folder carry `space`, everything else takes it from its folder
+  spaces: [],
+  // folder tree; kb: true/false overrides the parent, missing = inherited
   // project: set on project folders ({ target })
   folders: [],
   todos: [],
   // personal notifications from the app itself (no collaboration yet)
   inbox: [],
-  // goals: { id, title, desc, page, h (column id), conf, folder, target (ISO, optional) } — page and column come from hzPages
+  // goals: { id, title, desc, h (now | next | later), conf (on | risk | off | idea), steps: [{ id, text, done }], folder, target (ISO, optional) }
   horizons: [],
-  // horizon pages: { id, name, cols: [{ id, name, sub }] } — any number of pages and columns; empty = one default page
-  hzPages: [],
   // time log: { id, date (ISO), min, start?, folder | todo | deck, note?, tags? } — shown in Time tracking and as small bars on each folder's timeline
   timeLog: [],
   notes: [],
   canvases: [],
-  stickies: [],
   decks: [],
   tutorLog: [],
   studyMinutes: [0, 0, 0, 0, 0, 0, 0], // Mon–Sun of the current week

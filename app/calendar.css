@@ -43,7 +43,7 @@
 .cal-ins-track span{display:block;height:100%;border-radius:99px}
 
 /* ToDos to plan: drag into the calendar */
-.cal-fold{width:100%;border:0;background:transparent;cursor:pointer;font:var(--type-label);letter-spacing:var(--tracking-label);text-transform:uppercase;padding-right:6px}
+.cal-fold{width:100%;border:0;background:transparent;cursor:pointer;font:var(--type-label);padding-right:6px}
 .cal-fold:hover{color:var(--text-secondary)}
 .cal-fold i{transition:transform var(--dur-base) var(--ease-out);transform:rotate(-90deg)}
 .cal-fold.open i{transform:none}
