@@ -36,11 +36,6 @@ window.DEMO = {
       { id: "demo-e6", title: "Draw the mitosis diagram", todo: "demo-t2", cal: "cal-me", date: "2026-10-12", start: 960, end: 1050, reminders: [], guests: [], exdates: [] },
       { id: "demo-e7", title: "Practise genetics problems", todo: "demo-t3", cal: "cal-me", date: "2026-10-16", start: 840, end: 930, reminders: [], guests: [], exdates: [] },
     ],
-    timelines: [
-      { id: "demo-p1", name: "Read the textbook", start: "2026-09-21", end: "2026-10-09", folder: "demo-bio", done: true },
-      { id: "demo-p2", name: "Active recall", start: "2026-10-12", end: "2026-11-06", folder: "demo-bio" },
-      { id: "demo-p3", name: "Final revision", start: "2026-11-09", end: "2026-11-19", folder: "demo-bio" },
-    ],
     horizons: [
       { id: "demo-g1", h: "now", title: "Pass the exam with a 1.5", conf: "on", folder: "demo-bio", target: "2026-11-20" },
       { id: "demo-g2", h: "next", title: "Know every genetics card", conf: "risk", folder: "demo-bio", target: "2026-11-06" },
@@ -65,6 +60,7 @@ window.DEMO = {
     ],
     notes: [
       { id: "demo-n1", title: "Mitosis in short", body: "Prophase: chromosomes condense.\nMetaphase: they line up in the middle.\nAnaphase: the chromatids separate.\nTelophase: two nuclei form.", labels: [], updated: "2d", folder: "demo-bio" },
+      { id: "demo-n3", title: "Exam topics", body: "The exam covers cell biology, cell division and genetics.\n\nLab work counts for about a fifth of the points.", labels: [], updated: "3d", folder: "demo-bio" },
       { id: "demo-n2", title: "Questions for office hours", body: "How much of the lab work is in the exam?\nDo we need the full Krebs cycle?", labels: [], updated: "1d", folder: "demo-bio" },
     ],
     stickies: [
@@ -76,9 +72,6 @@ window.DEMO = {
         { id: "demo-cv2", kind: "card", text: "Mitochondria: make ATP", x: 340, y: 60, w: 220 },
         { id: "demo-cv3", kind: "sticky", text: "Add the chloroplast", x: 200, y: 220, w: 180, color: "green" },
       ] },
-    ],
-    pages: [
-      { id: "demo-pg1", icon: "book-open", title: "Exam topics", folder: "demo-bio", body: ["The exam covers cell biology, cell division and genetics.", "Lab work counts for about a fifth of the points."] },
     ],
     // this week's time sheet (Mon–Sun), on the planned ToDos
     timeEntries: [

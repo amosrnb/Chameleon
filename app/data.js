@@ -1,6 +1,6 @@
 // Data for the Chameleon workspace prototype (starts empty)
 // Every element lives in at most one folder (`folder`); folders form one global tree (`parent`).
-// Families: plan = todos, events, timelines, goals (horizons) · content = notes, canvases, stickies, decks, pages, files, chats.
+// Families: plan = todos, events, goals (horizons) · content = notes, canvases, stickies, decks, horizon pages, files, chats.
 window.DATA = {
   version: 4, // bump when the shape changes; older saved data in localStorage is then ignored
   workspace: { name: "Chameleon", initial: "C", plan: "Business trial" },
@@ -26,15 +26,11 @@ window.DATA = {
   todos: [],
   // personal notifications from the app itself (no collaboration yet)
   inbox: [],
-  pages: [],
   // goals: { id, title, desc, page, h (column id), conf, folder, target (ISO, optional) } — page and column come from hzPages
   horizons: [],
   // horizon pages: { id, name, cols: [{ id, name, sub }] } — any number of pages and columns; empty = one default page
   hzPages: [],
-  // timelines: { id, name, start, end (ISO days), folder } — shown as bars in Plan › Timelines
-  timelines: [],
-  timeEntries: [],
-  // time log: { id, date (ISO), min, folder | todo | deck, note } — drawn as small bars on each folder's timeline
+  // time log: { id, date (ISO), min, start?, folder | todo | deck, note?, tags? } — shown in Time tracking and as small bars on each folder's timeline
   timeLog: [],
   notes: [],
   canvases: [],
