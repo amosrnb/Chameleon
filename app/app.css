@@ -131,7 +131,7 @@ i[class^="icon-"],i[class*=" icon-"]{display:inline-flex;align-items:center;just
 .btn.ghost:hover{background:var(--bg-hover);color:var(--text-primary)}
 .btn.sm{height:24px;padding:0 8px;font-size:12px}
 .btn:disabled{opacity:.45;cursor:default}
-.ib{width:28px;height:28px;display:inline-grid;place-items:center;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--text-secondary);cursor:pointer;flex-shrink:0;transition:background var(--dur-fast),color var(--dur-fast)}
+.ib{width:28px;height:28px;display:inline-grid;place-items:center;padding:0;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--text-secondary);cursor:pointer;flex-shrink:0;transition:background var(--dur-fast),color var(--dur-fast)}
 .ib:hover{background:var(--bg-hover);color:var(--text-primary)}
 .ib.sm{width:22px;height:22px}
 .ib.round{border-radius:99px;background:var(--bg-control)}
@@ -212,7 +212,9 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 /* inbox: the next days as a timeline, then Upcoming and Overdue side by side; plain colors, red only for what's late */
 .ibx{max-width:1080px;display:flex;flex-direction:column;gap:16px}
 .ibx-date{font:var(--type-small);color:var(--text-tertiary);white-space:nowrap}
-.ibx-cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:16px;align-items:start}
+.ibx{container-type:inline-size}
+.ibx-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:stretch}
+@container (max-width:900px){.ibx-cols{grid-template-columns:minmax(0,1fr)}}
 .ibx-n{font-family:var(--font-sans);font-size:11px;color:var(--text-tertiary)}
 .ibx-n.late{color:var(--danger)}
 
@@ -224,6 +226,12 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 .ibx-fsel>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ibx-fsel>i:last-child{opacity:.6}
 .ibx-bar-l{font:var(--type-small);color:var(--text-tertiary)}
+/* the filters in the Timeline header: right of the title while they fit, else a line of their own below it */
+.ibx-card-h .ibx-bar{flex:1 1 auto;min-width:0;gap:6px}
+.ibx-tl-card .ibx-card-h .ibx-acts:empty{display:none}
+.ibx-bar-end{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
+.ibx-card-h .ibx-bar .tlv-layers{gap:6px}
+.ibx-sort>span{color:var(--text-secondary)}
 .ibx-gh{display:inline-flex;align-items:center;gap:7px;min-width:0}
 
 /* timeline: the Timelines chart inside the card */
@@ -252,7 +260,7 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 
 [data-theme="light"] .ibx-card{background:var(--bg-raised);box-shadow:inset 0 0 0 1px var(--border-default)}
 [data-theme="light"] :is(.ibx-row:hover,.ibx-more:hover){background:var(--bg-hover)}
-@media (max-width:980px){.ibx-grid,.ibx-cols{grid-template-columns:1fr}}
+@media (max-width:980px){.ibx-grid{grid-template-columns:1fr}}
 @media (max-width:900px){.ibx-tools{display:inline-flex}}
 @media (max-width:760px){.ibx-tl-card .tlv{--side:150px}.ibx-bar .spacer{display:none}}
 @media (max-width:560px){.ibx-card-h{padding-left:14px}.ibx-row,.ibx-day{padding-left:14px}}
@@ -458,11 +466,6 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 .tlv-ghost{position:absolute;top:50%;transform:translateY(-50%);height:28px;display:inline-flex;align-items:center;gap:6px;padding:0 12px;border:1px dashed var(--border-default);border-radius:99px;background:transparent;color:var(--text-tertiary);font:var(--type-small);white-space:nowrap;cursor:pointer}
 .tlv-ghost:hover{color:var(--text-primary);border-color:var(--border-strong)}
 /* time logged: small bars at the bottom of the lane, taller on busier days, the current day or week brighter */
-.tlv-time{position:absolute;left:0;right:0;height:34px}
-.tlv-time i{position:absolute;top:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:2px;font-style:normal}
-.tlv-time b{order:2;flex:none;border-radius:3px 3px 0 0;background:var(--text-tertiary);transition:background var(--dur-fast)}
-.tlv-time i.now b,.tlv-time i:hover b{background:var(--text-primary)}
-.tlv-time em{order:1;font:10px/1 var(--font-sans);font-style:normal;color:var(--text-tertiary);white-space:nowrap}
 /* glyphs in the layer chips (they double as the legend) */
 .tlv-ly .tlv-pt{position:static;display:inline-block;width:9px;height:9px;transform:none;cursor:inherit}
 .tlv-key{display:inline-block;width:16px;height:8px;border-radius:3px;background:var(--white-a10);box-shadow:inset 0 0 0 1px var(--border-strong)}
@@ -803,8 +806,16 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 .bubble.me{border-radius:18px 18px 6px 18px}
 :root{color-scheme:dark}
 [data-theme="light"]{color-scheme:light}
-*{scrollbar-width:thin;scrollbar-color:var(--gray-5) transparent}
-[data-theme="light"] *{scrollbar-color:rgba(0,0,0,.2) transparent}
+/* one scrollbar everywhere: thin, rounded, without arrow buttons; browsers without these pseudo-elements get the thin standard one
+   (Chrome would ignore the styles below once scrollbar-width or scrollbar-color is set, so those stay out of its way) */
+::-webkit-scrollbar{width:10px;height:10px;background:transparent}
+::-webkit-scrollbar-button{display:none;width:0;height:0}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background-color:var(--gray-5);border:3px solid transparent;border-radius:99px;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background-color:var(--gray-6)}
+[data-theme="light"] ::-webkit-scrollbar-thumb{background-color:rgba(0,0,0,.2)}
+[data-theme="light"] ::-webkit-scrollbar-thumb:hover{background-color:rgba(0,0,0,.32)}
+@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--gray-5) transparent}[data-theme="light"] *{scrollbar-color:rgba(0,0,0,.2) transparent}}
 
 /* ---------- Global folders: tree, folder page, settings, drag & drop ---------- */
 .menu{max-height:min(440px,calc(100vh - 16px));overflow:auto}
@@ -854,7 +865,6 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 .tm-num{width:72px;min-width:0}
 /* time tracking */
 .tm{display:flex;flex-direction:column;gap:14px;max-width:1080px;margin:0 auto;padding:20px 24px 48px}
-.tm .stats{grid-template-columns:repeat(3,minmax(0,1fr))}
 .tm-bar{flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px 10px 18px;overflow:visible}
 .tm-bar.on{box-shadow:inset 0 0 0 1px var(--border-strong)}
 .tm-q{flex:1 1 240px;min-width:0;height:36px;border:0;outline:0;background:transparent;color:var(--text-primary);font:var(--type-ui);font-size:15px}
@@ -868,26 +878,9 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 .tm-go i{color:inherit}
 .tm-top{gap:7px}
 .tm-dot{width:7px;height:7px;border-radius:99px;background:var(--danger)}
-.tm-goal{cursor:pointer}
-.tm-goal:hover{border-color:var(--border-strong)}
-.tm-goal .bar{margin-top:8px}
-.tm-day .ibx-row{gap:10px}
 .tm-dur{flex:none;color:var(--text-secondary);font-variant-numeric:tabular-nums}
-.tm-day .ibx-tools{margin-left:auto}
-.tm-day .ibx-row .ibx-txt{flex:1}
-.tm-more{display:flex;justify-content:center}
 .tm-range{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .tm-range .spacer{flex:1}
-.tm-range-l{margin-left:4px;font:var(--type-ui);color:var(--text-secondary)}
-.tm-grid{overflow-x:auto}
-.tm-grid .ts{min-width:720px}
-.tm-grid .ts-row{grid-template-columns:minmax(120px,1fr) repeat(7,64px) 76px;border-bottom-color:var(--border-subtle)}
-.tm-grid .ts-row:last-child{border-bottom:0}
-.tm-grid .ts-foot{background:transparent}
-.tm-grid .fd-empty{margin:12px 16px;border:0}
-.tm-grid .ts-name>span{overflow:hidden;text-overflow:ellipsis}
-.tm-cell{height:100%;padding:0;border:0;background:transparent;color:var(--text-primary);cursor:pointer}
-.tm-cell:hover{background:var(--bg-hover)}
 .tm-rep{padding:16px 18px}
 .tm-days{display:grid;gap:2px;height:150px}
 .tm-days .wk-track{width:min(16px,100%)}
@@ -912,7 +905,7 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 [data-theme="light"]{--hl:#2f4f99;--hl-soft:#eaf0fd;--success-soft:var(--hl-soft);--warning-soft:var(--bg-hover)}
 .mono{font-weight:400}
 .mono,.kbd,.nav .count,.grp .n,.row .id,.ts-head,.ts-foot,.ts-h,.an-v,.pr-key,.wk-v,.wk-d,.ibx-n,.ibx-when,.ibx-late,
-.tlv-day,.tlv-wk,.tlv-hr,.tlv-cl,.tlv-bl em,.tlv-tag em,.tlv-time em,html .cal-hr,html .cal-mini-g .wd,html .cal-mini-g .wn{font-variant-numeric:tabular-nums}
+.tlv-day,.tlv-wk,.tlv-hr,.tlv-cl,.tlv-bl em,.tlv-tag em,html .cal-hr,html .cal-mini-g .wd,html .cal-mini-g .wn{font-variant-numeric:tabular-nums}
 
 /* ---------- details panel: the properties of the open ToDo, right of the page ---------- */
 .dp{width:360px;flex-shrink:0;display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--border-subtle);outline:none;animation:dp-in var(--dur-base) var(--ease-out)}
@@ -1053,6 +1046,8 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 /* ---------- double sidebar: rail areas, pinned pages, drag to reorder ---------- */
 .sb-group.pinned:empty{height:28px;padding:0;margin-bottom:6px}
 .sb-top .pinned>.tree:first-child>.nav{width:calc(100% - 62px)}
+/* the row beside search and New keeps a little room below, so New's ring does not touch the next row */
+.sb-top .pinned>.nav:first-child,.sb-top .pinned>.tree:first-child{margin-bottom:5px}
 .nv-over{border-radius:var(--radius-sm)}
 .nv-ins-top{box-shadow:inset 0 2px 0 var(--hl)}
 .nv-ins-bot{box-shadow:inset 0 -2px 0 var(--hl)}
@@ -1108,3 +1103,179 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 .bd-newcol{flex-shrink:0;display:flex;align-items:center;gap:6px;height:40px;padding:0 14px;border:1px dashed var(--border-default);border-radius:var(--radius-lg);background:transparent;color:var(--text-tertiary);font:var(--type-ui);cursor:pointer}
 .bd-newcol:hover{color:var(--text-primary);border-color:var(--border-strong)}
 @media (hover:none){.bk-more,.bd-col-h .ib{opacity:1}}
+
+/* ---------- Files: a file manager like the Finder (icons or list, by kind or name) ---------- */
+.sec-head .sec-act{opacity:.55}
+.fx{max-width:1180px;margin:0 auto;padding:18px 24px 40px;min-height:100%;display:flex;flex-direction:column}
+.fx>.fd-proj,.fx>.fx-desc{align-self:flex-start;margin:0 0 14px}
+.fx-nav{display:inline-flex;align-items:center;gap:0;margin-right:4px}
+.fx-nav .ib:disabled{opacity:.35;cursor:default;background:transparent}
+.fx-cr{color:var(--text-secondary);font-weight:500;cursor:pointer;border-radius:4px;padding:1px 3px;margin:0 -3px}
+.fx-cr:hover{color:var(--text-primary)}
+.fx-cr.cur{color:var(--text-primary);font-weight:600}
+.fx-view button{display:inline-grid;place-items:center;padding:0 8px}
+.fx-gh{display:flex;align-items:center;gap:6px;height:28px;margin:10px 0 4px;padding:0 4px;border:0;background:transparent;color:var(--text-tertiary);cursor:pointer}
+.fx-gh:first-child{margin-top:0}
+.fx-gh:hover{color:var(--text-secondary)}
+.fx-gn{font:var(--type-small);color:var(--text-tertiary);font-variant-numeric:tabular-nums}
+.fx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:4px 6px;margin-bottom:8px}
+.fx-tile{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;padding:10px 6px 8px;border-radius:var(--radius-md);cursor:default;user-select:none;outline:0}
+.fx-tile:hover{background:var(--bg-hover)}
+.fx-tile.sel{background:var(--bg-selected)}
+.fx-ic{height:52px;display:grid;place-items:center;color:var(--text-secondary)}
+.fx-tile.k-folder .fx-ic{color:var(--blue-500)}
+.fx-tile.done .fx-ic{color:var(--text-tertiary)}
+.fx-name{max-width:100%;padding:1px 5px;border-radius:4px;font:var(--type-ui);font-size:12.5px;line-height:1.3;text-align:center;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.fx-tile.sel .fx-name{background:var(--hl);color:var(--on-accent,#0b0b0c)}
+.fx-tile.done .fx-name{color:var(--text-tertiary);text-decoration:line-through}
+.fx-name.editable{display:block;-webkit-line-clamp:unset;min-width:60px;background:var(--bg-raised)!important;color:var(--text-primary)!important;box-shadow:0 0 0 2px var(--hl);cursor:text;user-select:text}
+.fx-sub{max-width:100%;font:var(--type-small);font-size:11px;color:var(--text-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:14px}
+.fx-stk{width:46px;height:46px;padding:5px;border-radius:3px;background:var(--c);box-shadow:inset 3px 0 0 var(--b);font-size:6.5px;line-height:1.25;color:var(--text-secondary);text-align:left;overflow:hidden;overflow-wrap:anywhere}
+.fx-list{margin-bottom:8px}
+.fx-row{display:grid;grid-template-columns:minmax(0,1fr) 110px 150px 28px;align-items:center;gap:12px;height:34px;padding:0 6px 0 10px;border-radius:var(--radius-sm);font:var(--type-ui);cursor:default;user-select:none}
+.fx-row:nth-child(even):not(.head){background:rgba(255,255,255,.015)}
+.fx-row:hover{background:var(--bg-hover)}
+.fx-row.sel{background:var(--bg-selected)}
+.fx-row.head{height:28px;color:var(--text-tertiary);font:var(--type-label);border-bottom:1px solid var(--border-subtle);border-radius:0;margin-bottom:4px}
+.fx-n{display:flex;align-items:center;gap:9px;min-width:0}
+.fx-n .fx-name{padding:0;text-align:left;font-size:inherit;-webkit-line-clamp:1;border-radius:3px}
+.fx-row.sel .fx-name{background:none;color:var(--text-primary)}
+.fx-row.done .fx-name{color:var(--text-tertiary);text-decoration:line-through}
+.fx-row.head>span{font:inherit;color:inherit}
+.fx-row:not(.head) .fx-k,.fx-row:not(.head) .fx-i{font:var(--type-small);color:var(--text-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fx-row .ib{opacity:0}
+.fx-row:hover .ib,.fx-row.sel .ib{opacity:1}
+.fx-tile.drop-hi,.fx-row.drop-hi,.fx-cr.drop-hi{border-radius:var(--radius-md)}
+.fx-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:60px 20px;color:var(--text-tertiary);text-align:center}
+.fx-empty b{font:var(--type-ui);font-weight:600;color:var(--text-primary)}
+.fx-empty .acts{display:flex;gap:8px;margin-top:10px}
+.fx-foot{margin-top:auto;padding-top:24px;text-align:center;font:var(--type-small);color:var(--text-tertiary)}
+@media (hover:none){.fx-row .ib{opacity:1}}
+@media (max-width:760px){.fx{padding:14px 12px 30px}.fx-row{grid-template-columns:minmax(0,1fr) 90px 28px}.fx-row>.fx-k{display:none}}
+
+/* ---------- Work: stickies ---------- */
+.stk-wrap{padding:20px 20px 40px}
+.stickies{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+.sticky-card{min-height:170px;display:flex;flex-direction:column;border-radius:6px;padding:12px 8px 6px 14px;background:var(--c);box-shadow:inset 3px 0 0 var(--b),inset 0 0 0 1px var(--border-subtle)}
+.sticky-card.sel{box-shadow:inset 3px 0 0 var(--b),0 0 0 2px var(--hl)}
+.sticky-text{flex:1;font:var(--type-body);font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;outline:none;padding-right:6px}
+.sticky-foot{display:flex;align-items:center;gap:2px;margin-top:8px}
+.sticky-foot .spacer{flex:1}
+.sticky-foot .ib{opacity:0}
+.sticky-card:hover .sticky-foot .ib{opacity:1}
+.chip.sticky-folder{height:22px;padding:0 7px;font-size:11px;background:rgba(0,0,0,.15)}
+[data-theme="light"] .chip.sticky-folder{background:rgba(255,255,255,.5)}
+.chip.sticky-folder.is-empty{opacity:0}
+.sticky-card:hover .chip.sticky-folder.is-empty{opacity:1}
+.sticky-new{min-height:170px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:1px dashed var(--border-default);border-radius:6px;background:transparent;color:var(--text-tertiary);font:var(--type-ui);cursor:pointer}
+.sticky-new:hover{color:var(--text-primary);border-color:var(--border-strong)}
+@media (hover:none){.sticky-foot .ib,.chip.sticky-folder.is-empty{opacity:1}}
+.nd-sticky{background:var(--c);box-shadow:inset 3px 0 0 var(--b);border-radius:6px;padding:10px 12px 10px 14px}
+.nd-stcs{gap:8px;margin-top:10px}
+.nd-stc{width:20px;height:20px;padding:0;border:0;border-radius:99px;background:var(--b);cursor:pointer;box-shadow:0 0 0 2px var(--bg-raised)}
+.nd-stc.on{box-shadow:0 0 0 2px var(--bg-raised),0 0 0 4px var(--b)}
+
+/* tracked time on timelines: hatched blocks with a dashed edge, so they read apart from the tinted event bars */
+.tlv-bar.b-time{background:transparent;border:1px dashed var(--border-strong);box-shadow:none;color:var(--text-secondary)}
+.tlv-bar.b-time::before{content:"";position:absolute;inset:0;border-radius:5px;background:repeating-linear-gradient(-45deg,var(--text-tertiary) 0 1px,transparent 1px 7px);opacity:calc(.1 + var(--k,1) * .16);pointer-events:none}
+.tlv-bar.b-time:hover,.tlv-bar.b-time.now{border-color:var(--text-tertiary);color:var(--text-primary);background:transparent;box-shadow:none}
+.tlv-bar.b-time .tlv-bl{height:16px;max-width:calc(100% - 6px);margin:2px 3px;padding:0 6px 0 5px;gap:4px;border-radius:4px;background:var(--tl-bg,var(--bg-panel));color:var(--text-primary);font-weight:500}
+.tlv-bar.b-time .tlv-bl>span{font-variant-numeric:tabular-nums}
+.tlv-bar.b-time .tlv-bl>i{color:var(--text-secondary)}
+.tlv-bar.b-time.is-tight .tlv-bl,.tlv-bar.b-time.is-tiny .tlv-bl{max-width:calc(100% - 4px);margin:2px auto;padding:0 4px}
+.tlv-bar.b-time.is-tiny .tlv-bl>span{font-size:10px;letter-spacing:-.2px}
+.tlv-bar.b-time.is-tiny .tlv-bl>i{display:none}
+[data-theme="light"] .tlv-bar.b-time{background:transparent}
+.tlv-key.k-time{width:16px;height:9px;border-radius:3px;box-shadow:none;border:1px dashed currentColor;background:repeating-linear-gradient(-45deg,currentColor 0 1px,transparent 1px 3.5px);opacity:.8}
+
+/* ---------- Time tracking · Sessions: a week strip over slim session lines ---------- */
+.tm.tm-slim{max-width:860px}
+.tw{display:flex;flex-direction:column}
+.tw-head{display:flex;align-items:center;gap:8px;min-height:32px;margin:6px 0 10px}
+.tw-head>b{font:var(--type-ui);font-weight:600;color:var(--text-primary);white-space:nowrap}
+.tw-nav{display:inline-flex;margin-left:-6px}
+.tw-nav .ib:disabled{opacity:.35;cursor:default;background:transparent}
+.tw-sub{font:var(--type-small);color:var(--text-tertiary)}
+.tw-head .spacer{flex:1}
+.tw-total{white-space:nowrap;font:var(--type-ui);font-weight:600;font-variant-numeric:tabular-nums;color:var(--text-primary)}
+.tw-goal{display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 9px;border:1px solid var(--border-default);border-radius:99px;background:transparent;color:var(--text-secondary);font:var(--type-small);font-variant-numeric:tabular-nums;cursor:pointer}
+.tw-goal:hover{border-color:var(--border-strong);color:var(--text-primary)}
+.tw-goal.is-empty{border-style:dashed;color:var(--text-tertiary)}
+.tw-gbar{width:42px;height:4px;border-radius:99px;background:var(--bg-hover);overflow:hidden}
+.tw-gbar i{display:block;height:100%;border-radius:inherit;background:var(--text-primary)}
+.tw-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-bottom:8px}
+.tw-d{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0;padding:8px 10px 10px;border:0;border-radius:var(--radius-md);background:transparent;color:var(--text-secondary);text-align:left;cursor:pointer}
+.tw-d:hover:not(:disabled){background:var(--bg-hover)}
+.tw-d:disabled{cursor:default;opacity:.55}
+.tw-dn{display:flex;align-items:baseline;gap:5px;font:var(--type-small);color:var(--text-tertiary)}
+.tw-dn em{font-style:normal;font-variant-numeric:tabular-nums}
+.tw-d.today .tw-dn{color:var(--text-primary);font-weight:600}
+.tw-dv{font:var(--type-ui);font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--text-primary)}
+.tw-d.zero .tw-dv{color:var(--text-tertiary);font-weight:400}
+.tw-dl{position:relative;width:100%;height:6px;margin-top:3px;border-radius:99px;background:var(--bg-hover);overflow:hidden}
+.tw-dl i{position:absolute;left:0;top:0;bottom:0;border-radius:inherit;color:var(--text-secondary);background:repeating-linear-gradient(-45deg,currentColor 0 1.5px,transparent 1.5px 4px);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.tw-d.today .tw-dl i{color:var(--text-primary)}
+.tw-day{scroll-margin-top:12px;border-radius:var(--radius-md);transition:background var(--dur-med,.4s)}
+.tw-day.flash{animation:tw-flash 1.2s ease-out}
+@keyframes tw-flash{0%,30%{background:var(--bg-hover)}100%{background:transparent}}
+.tw-dh{display:flex;align-items:baseline;gap:8px;height:34px;padding:12px 8px 0;margin-top:6px;border-bottom:1px solid var(--border-subtle);font:var(--type-small);color:var(--text-tertiary)}
+.tw-dh b{font:var(--type-ui);font-weight:600;color:var(--text-primary)}
+.tw-dh .spacer{flex:1}
+.tw-dh .tw-add{align-self:center;opacity:0}
+.tw-day:hover .tw-add{opacity:1}
+.tw-row{display:grid;grid-template-columns:44px minmax(0,1fr) auto auto 70px;align-items:center;gap:10px;height:34px;padding:0 8px;border-radius:6px;cursor:pointer}
+.tw-row:hover{background:var(--bg-hover)}
+.tw.no-t .tw-row{grid-template-columns:minmax(0,1fr) auto auto 70px}
+.tw-t{font:var(--type-small);font-variant-numeric:tabular-nums;color:var(--text-tertiary)}
+.tw-w{min-width:0;font:var(--type-ui);color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tw-m{display:flex;align-items:center;gap:5px;max-width:220px;min-width:0;font:var(--type-small);color:var(--text-tertiary);white-space:nowrap;overflow:hidden}
+.tw-m>span{overflow:hidden;text-overflow:ellipsis}
+.tw-tags{margin-left:4px}
+.tw-tools{display:flex;opacity:0}
+.tw-row:hover .tw-tools{opacity:1}
+.tw-dur{font:var(--type-ui);font-variant-numeric:tabular-nums;color:var(--text-secondary);text-align:right;white-space:nowrap}
+.tw-dh .tw-dur{font:var(--type-small);font-weight:600;color:var(--text-secondary)}
+.tw-empty{display:flex;align-items:center;gap:10px;padding:18px 8px;color:var(--text-tertiary);font:var(--type-ui)}
+.tw-empty .btn{margin-left:auto}
+@media (hover:none){.tw-tools,.tw-dh .tw-add{opacity:1}}
+@media (max-width:640px){.tw-head{flex-wrap:wrap;row-gap:4px}.tw-days{gap:2px}.tw-dn{flex-direction:column;align-items:flex-start;gap:0}.tw-row{grid-template-columns:40px minmax(0,1fr) auto 64px;gap:6px}.tw.no-t .tw-row{grid-template-columns:minmax(0,1fr) auto 64px}.tw-m{display:none}.tw-tools{opacity:1}.tw-d{padding:6px 4px 8px}.tw-dv{font-size:13px}.tw-sub{display:none}}
+.coll-head+.bd-tiles,.coll-head+.coll-table{margin-top:24px}
+/* a session the timer is tracking: Stop instead of Play, a red dot, its time counting */
+.tw-row.is-on .tw-tools{opacity:1}
+.tw-play.on{color:var(--danger)}
+.tw-play.on i{color:inherit}
+.tw-row.is-on .tw-w::before{content:"";display:inline-block;width:6px;height:6px;margin:0 8px 1px 0;border-radius:99px;background:var(--danger);vertical-align:middle;animation:tw-pulse 1.6s ease-in-out infinite}
+@keyframes tw-pulse{50%{opacity:.35}}
+.tw-row.is-on .tw-dur{color:var(--text-primary);font-weight:600}
+.tw-row.is-live{cursor:default}
+.tw-row.is-live:hover{background:transparent}
+@media (prefers-reduced-motion:reduce){.tw-row.is-on .tw-w::before{animation:none}}
+/* a collapsed sidebar peeking out from the rail: it floats over the page, slides in a little and fades, and back out */
+.sidebar.collapsed.peek{position:absolute;z-index:30;top:0;bottom:0;left:0;width:var(--w-sidebar);padding:0 8px 10px;background:var(--bg-panel);border-right:1px solid var(--border-subtle);border-radius:0 14px 14px 0;box-shadow:var(--shadow-popover);transition:none;animation:sb-peek-in .2s cubic-bezier(.2,.8,.2,1) both}
+.sidebar.collapsed.peek.is-held{animation:none}
+/* a blurred title bar is not clipped by the rounded corner once nothing animates: give it a plain background while it peeks */
+.sidebar.collapsed.peek .sb-titlebar{backdrop-filter:none;background:var(--bg-panel)}
+.sidebar.collapsed.peek.peek-out{animation:sb-peek-out .12s cubic-bezier(.4,0,1,1) both;pointer-events:none}
+@keyframes sb-peek-in{from{opacity:0;transform:translateX(-18px)}}
+@keyframes sb-peek-out{to{opacity:0;transform:translateX(-18px)}}
+.rail:has(~ .frame .sidebar.peek) .tip{display:none}
+@media (prefers-reduced-motion:reduce){.sidebar.collapsed.peek,.sidebar.collapsed.peek.peek-out{animation-duration:1ms}}
+/* the inbox timeline card: its outline drawn above the chart, whose sticky columns have their own background */
+.ibx-tl-card,[data-theme="light"] .ibx-tl-card{position:relative;isolation:isolate;box-shadow:none} /* drawn once, by the layer above */
+.ibx-tl-card::after{content:"";position:absolute;inset:0;z-index:8;border-radius:inherit;box-shadow:inset 0 0 0 1px var(--border-subtle),inset 0 1px 0 rgba(255,255,255,.04);pointer-events:none}
+[data-theme="light"] .ibx-tl-card::after{box-shadow:inset 0 0 0 1px var(--border-default)}
+/* the pinned sidebar's edge: drag to resize */
+.sb-resize{position:absolute;z-index:25;top:0;bottom:0;left:calc(var(--w-sidebar) - 4px);width:7px;cursor:col-resize;touch-action:none}
+.sb-resize::after{content:"";position:absolute;top:0;bottom:0;left:2px;width:2px;border-radius:2px;background:var(--border-strong);opacity:0;transition:opacity .15s}
+.sb-resize:hover::after{opacity:1;transition-delay:.15s}
+.is-sb-resizing .sb-resize::after{opacity:1;transition:none;background:var(--text-tertiary)}
+.is-sb-resizing,.is-sb-resizing *{cursor:col-resize!important;user-select:none}
+.is-sb-resizing .sidebar{transition:none}
+/* a smaller switch */
+.switch.sm{width:26px;height:16px}
+.switch.sm:after{width:12px;height:12px}
+.switch.sm.on:after{transform:translateX(10px)}
+/* the inbox timeline's scrollbar keeps clear of the card's rounded corners */
+.ibx-tl-scroll::-webkit-scrollbar-track{margin:0 18px}
+/* Upcoming and Overdue: past ten entries the list scrolls inside the box */
+.ibx-list.is-capped{overflow-y:auto;overscroll-behavior:contain}

@@ -35,10 +35,13 @@
   // phases are gone as well: multi-day events do the same job
   delete D.timelines; D.trash = D.trash.filter(e => e.type !== "timeline");
   // spaces, one per area of life: older saves and a fresh start get a first space that holds everything there is (see spaceSync)
-  // stickies went into notes: a sticky is a note without a title
-  const stickyNote = x => ({ id: x.id, title: "", body: x.text || "", labels: [], updated: x.updated || "now", folder: x.folder || null, space: x.space, starred: x.starred });
-  (D.stickies || []).forEach(x => D.notes.unshift(stickyNote(x))); delete D.stickies;
-  D.trash.filter(e => e.type === "sticky").forEach(e => { e.type = "note"; e.item = stickyNote(e.item); });
+  // stickies are their own kind again: the ones that had become notes (no title and a sticky's id) come back as stickies
+  const noteSticky = n => ({ id: n.id, text: n.body || "", color: "amber", updated: n.updated || "now", folder: n.folder || null, space: n.space, starred: n.starred });
+  if (!D.stickies) {
+    const was = n => !n.title && /^(demo-)?s/.test(n.id);
+    D.stickies = D.notes.filter(was).map(noteSticky); D.notes = D.notes.filter(n => !was(n));
+    D.trash.filter(e => e.type === "note" && was(e.item)).forEach(e => { e.type = "sticky"; e.item = noteSticky(e.item); });
+  }
   const firstSpaces = !(D.spaces && D.spaces.length);
   if (firstSpaces) D.spaces = [{ id: "sp-main", name: "Personal", icon: "house", color: "blue" }];
   // priorities in greys: the icon tells them apart, red is kept for what is overdue (saved data still has the old colors)
@@ -50,7 +53,7 @@
   const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => store.set("data", D), 150); };
 
   /* ---------- state ---------- */
-  const LAST_DEFAULT = { plan: "plan/timelines", work: "work/notes", wiki: "wiki/flashcards", files: "files/folders", ai: "ai/new", settings: "settings/general" };
+  const LAST_DEFAULT = { plan: "plan/timelines", work: "work/notes", wiki: "wiki/flashcards", files: "files/all", ai: "ai/new", settings: "settings/general" };
   const S = {
     route: firstSpaces ? "start" : store.get("route", "start"),
     space: firstSpaces ? null : store.get("space", null), // the open space; null = Start, which covers every space at once
@@ -73,9 +76,8 @@
     dump: { deck: null, text: "", result: null }, // brain dump session
     summary: null, // source shown on the tutor summary page
     notesLabel: null, // label filter on the notes overview
-    tmTab: store.get("tmTab", "entries"), // time tracking: entries | week | reports
-    tmDays: 7, // days shown in the entries list
-    tmWeek: 0, // weeks back from this one in the week grid
+    tmTab: store.get("tmTab", "sessions") === "reports" ? "reports" : "sessions", // time tracking: sessions | reports
+    tmWeek: 0, // weeks back from this one on the Sessions page
     tmRange: store.get("tmRange", "week"), // reports: week | lastweek | month | 30
     tmFolder: undefined, // reports filter: a folder id, null for "No folder", undefined for all
     tmTag: null, // reports filter
@@ -84,7 +86,9 @@
 
   if (!/^(pin|folder|start)$/.test(S.route.split("/")[0])) S.curProd = S.route.split("/")[0];
   else if (S.curProd === "settings") S.curProd = "work";
-  if (/^plan\/time\/(entries|week|reports)$/.test(S.route)) S.tmTab = S.route.split("/")[2]; // the address names the tab
+  Object.assign(S, { fview: store.get("fview", "grid"), fsort: store.get("fsort", "kind"), fsel: null, frename: null, fback: [], ffwd: [] }); // Files: icons or list, by kind or name, the selection, back and forward
+  if (/^plan\/time\/(entries|week)$/.test(S.route)) S.route = "plan/time/sessions"; // Entries and Week became Sessions
+  if (/^plan\/time\/(sessions|reports)$/.test(S.route)) S.tmTab = S.route.split("/")[2]; // the address names the tab
 
   /* ---------- helpers ---------- */
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -111,6 +115,7 @@
     event: { fam: "plan", label: "Event", plural: "Events", icon: x => x.type === "focus" ? "headphones" : "calendar", list: () => D.events, name: x => x.title || "(No title)", route: () => "pin/calendar" },
     goal: { fam: "plan", label: "Goal", plural: "Goals", icon: () => "goal", list: () => D.horizons, name: x => x.title, route: x => { const p = goalPlace(x); return p ? "plan/boards/" + p.b.id : "plan/boards"; } },
     note: { fam: "content", label: "Note", plural: "Notes", icon: () => "file-text", list: () => D.notes, name: x => x.title || (x.body || "").split("\n")[0].slice(0, 48) || "Untitled", route: x => "work/notes/" + x.id },
+    sticky: { fam: "content", label: "Sticky", plural: "Stickies", icon: () => "sticky-note", list: () => D.stickies, name: x => (x.text || "").split("\n")[0].slice(0, 48) || "Empty sticky", route: x => "work/stickies/" + x.id },
     canvas: { fam: "content", label: "Canvas", plural: "Canvases", icon: () => "layout-dashboard", list: () => D.canvases, name: x => x.name, route: x => "work/canvas/" + x.id },
     deck: { fam: "content", label: "Deck", plural: "Decks", icon: () => "gallery-vertical-end", list: () => D.decks, name: x => x.name, route: x => "wiki/flashcards/" + x.id },
     file: { fam: "content", label: "File", plural: "Files", icon: x => x.icon || "file", list: () => D.files, name: x => x.name, route: x => "files/file/" + x.id },
@@ -153,7 +158,7 @@
   // a switched-off module is gone from the space: no sidebar entry, no type in "New", none of its elements in lists; nothing is deleted
   const MODULES = [
     { id: "learn", name: "Learn", icon: "graduation-cap", desc: "Decks, practice, tutor and learning progress" },
-    { id: "projects", name: "Projects", icon: "folder-kanban", desc: "Folders with a target date and progress, and a roadmap" },
+    { id: "projects", name: "Projects", icon: "folder-kanban", desc: "Folders with a target date and progress, and a timeline" },
     { id: "boards", name: "Boards", icon: "square-kanban", desc: "Pages with columns to track goals, ToDos, events, decks and notes" },
     { id: "time", name: "Time tracking", icon: "timer", desc: "Timer, week grid and reports" },
     { id: "canvas", name: "Canvas", icon: "layout-dashboard", desc: "Free boards for flowcharts and sketches" },
@@ -188,7 +193,7 @@
     D.trash.forEach(e => { if (e.item) e.item.space = fsp.get(e.item.folder) || own(e.item); });
   }
   // while a space is open, every list in the page only holds that space's part: the full lists come back right after drawing
-  const SCOPED = ["folders", "todos", "events", "horizons", "boards", "notes", "canvases", "decks", "files", "chats", "timeLog"];
+  const SCOPED = ["folders", "todos", "events", "horizons", "boards", "notes", "stickies", "canvases", "decks", "files", "chats", "timeLog"];
   function scoped(draw) {
     const mods = new Map(D.spaces.map(sp => [sp.id, sp.mods])), keep = k => x => (!S.space || x.space === S.space) && (!LIST_MOD[k] || (mods.get(x.space) || []).includes(LIST_MOD[k]));
     const full = {}; SCOPED.forEach(k => { full[k] = D[k]; D[k] = D[k].filter(keep(k)); });
@@ -218,7 +223,7 @@
     const s = spaceById(S.space);
     return `<header class="topbar">
       <button class="ws-switch" data-a="wsmenu" aria-haspopup="menu" title="Switch space">${s ? spaceTile(s, 22) : START_TILE(22)}<span class="ws-name">${s ? esc(s.name) : "Start"}</span>${ic("chevron-down", 14, "var(--text-tertiary)")}</button>
-      <button class="search" data-a="palette" aria-label="Search">${ic("search", 14)}<span class="q">Search ${esc(D.workspace.name)}…</span>${kbd([MOD, "K"])}</button>
+      <button class="search" data-a="palette" aria-label="Search">${ic("search", 14)}<span class="q">Search ${esc(D.workspace.name)}…</span>${kbd([MOD, "S"])}</button>
       <div class="top-actions">
         <button class="ib" data-a="theme" title="Toggle theme">${ic(S.theme === "dark" ? "sun" : "moon")}</button>
         ${D.timer.running ? `<button class="btn sm tm-top" data-a="go:plan/time" title="Timer running · open Time tracking"><i class="tm-dot"></i><span class="mono" data-tm-clock>${tmClock()}</span></button>` : ""}
@@ -235,11 +240,12 @@
     { k: "todos", area: "plan", r: "pin/todos", icon: "list-checks", label: "ToDos" },
     { k: "boards", area: "plan", r: "plan/boards", icon: "square-kanban", label: "Boards", mod: "boards", add: ["board-add", "New board"],
       kids: () => D.boards.map(b => ({ r: "plan/boards/" + b.id, icon: "columns-3", label: b.name || "Untitled board" })) },
-    { k: "roadmap", area: "plan", r: "plan/timelines", icon: "chart-gantt", label: "Roadmap", mod: "projects" },
+    { k: "roadmap", area: "plan", r: "plan/timelines", icon: "chart-gantt", label: "Timeline", mod: "projects" },
     { k: "time", area: "plan", r: "plan/time", icon: "timer", label: "Time tracking", mod: "time",
-      kids: () => [["entries", "list", "Entries"], ["week", "calendar-range", "Week"], ["reports", "chart-column", "Reports"]].map(([t, icon, label]) => ({ r: "plan/time/" + t, icon, label })) },
+      kids: () => [["sessions", "list", "Sessions"], ["reports", "chart-column", "Reports"]].map(([t, icon, label]) => ({ r: "plan/time/" + t, icon, label })) },
     { k: "notes", area: "work", r: "work/notes", icon: "notebook-pen", label: "Notes", add: ["note-add", "New note"],
       kids: () => D.notes.map(n => ({ r: "work/notes/" + n.id, icon: "file-text", label: TYPES.note.name(n), drag: "note:" + n.id })) },
+    { k: "stickies", area: "work", r: "work/stickies", icon: "sticky-note", label: "Stickies" },
     { k: "canvas", area: "work", r: "work/canvas", icon: "layout-dashboard", label: "Canvas", mod: "canvas", add: ["canvas-add", "New canvas"],
       kids: () => D.canvases.map(b => ({ r: "work/canvas/" + b.id, icon: "layout-dashboard", label: b.name, drag: "canvas:" + b.id })) },
     { k: "flashcards", area: "wiki", r: "wiki/flashcards", icon: "gallery-vertical-end", label: "Flashcards", mod: "learn" },
@@ -248,7 +254,7 @@
     { k: "tutor", area: "wiki", r: "wiki/tutor", icon: "graduation-cap", label: "AI Tutor", mod: "learn",
       kids: () => [{ r: "wiki/tutor/chat", icon: "messages-square", label: "Conversation mode" }, { r: "wiki/tutor/summary", icon: "scroll-text", label: "Summary" }] },
     { k: "progress", area: "wiki", r: "wiki/progress", icon: "trending-up", label: "Track & progress", mod: "learn" },
-    { k: "files", area: "files", r: "files/all", icon: "files", label: "All files", act: r => /^files\/(all|file)(\/|$)/.test(r) },
+    { k: "files", area: "files", r: "files/all", icon: "files", label: "Files", act: r => /^files\/(all|file)(\/|$)/.test(r) },
     { k: "recent", area: "files", r: "files/recent", icon: "clock", label: "Recent" },
     { k: "starred", area: "files", r: "files/starred", icon: "star", label: "Starred" },
     { k: "trash", area: "files", r: "files/trash", icon: "trash-2", label: "Trash", count: () => D.trash.length },
@@ -323,15 +329,15 @@
     </div>`;
   }
   function sbFoot() {
-    return `<div class="sb-foot"><button class="ib compose" data-a="shortcuts" title="Help and shortcuts">${ic("circle-help")}</button><button class="ib" data-a="go:settings/sidebar" title="Customize sidebar">${ic("sliders-horizontal")}</button><span style="flex:1"></span><button class="ib" data-a="collapse" title="Collapse sidebar  [">${ic("panel-left")}</button></div>`;
+    return `<div class="sb-foot"><button class="ib compose" data-a="shortcuts" title="Help and shortcuts">${ic("circle-help")}</button></div>`;
   }
   const FOLDERS_SEC_ACT = `<span class="ib sm sec-act" data-a="newfolder" title="New folder">${ic("plus", 14)}</span>`;
   // an area's sidebar: its name, search and "New", the pinned pages (the same in every area), the area's pages, the folders
   function sidebarArea(a) {
     const list = areaPages(a), name = (AREAS.find(x => x[0] === a) || [])[2] || "";
-    return `<div class="sb-titlebar"><span class="sb-name">${name}</span><button class="ib" data-a="collapse" title="Collapse sidebar  [">${ic("panel-left")}</button></div>
+    return `<div class="sb-titlebar"><span class="sb-name">${name}</span><button class="ib" data-a="collapse" title="${S.collapsed ? "Keep the sidebar open" : "Collapse sidebar"}  [">${ic("panel-left")}</button></div>
       <div class="sb-top"><div class="sb-tools">
-        <button class="ib" data-a="palette" title="Search  ${MOD}+K">${ic("search")}</button>
+        <button class="ib" data-a="palette" title="Search  ${MOD}+S">${ic("search")}</button>
         <button class="ib compose" data-a="qc" title="New  C">${ic("square-pen")}</button>
       </div><div class="sb-group pinned" data-navgrp="pinned">${pinnedPages().map(navRow).join("")}</div></div>
       ${list.length ? `<div class="sb-group" data-navgrp="${a}">${list.map(navRow).join("")}</div>` : ""}
@@ -434,7 +440,11 @@
 
   // what an entry is about: its note, otherwise its ToDo or deck
   const tmWhat = e => e.note || (e.todo && (todo(e.todo) || {}).text) || (e.deck && (D.decks.find(k => k.id === e.deck) || {}).name) || "Tracked time";
-  const tmDur = m => m < 60 ? m + " min" : Math.floor(m / 60) + "h" + (m % 60 ? " " + m % 60 + " min" : "");
+  // durations are minutes and may carry seconds (the timer measures to the second; typed times are whole minutes)
+  const tmSecs = m => Math.round(m * 60);
+  const tmDur = m => { const s = tmSecs(m), h = Math.floor(s / 3600), mm = Math.floor(s % 3600 / 60), ss = s % 60; // 45 s, 4 min 30 s, 1h 5 min
+    return s < 60 ? s + " s" : h ? h + "h" + (mm ? " " + mm + " min" : "") : mm + " min" + (ss ? " " + ss + " s" : ""); };
+  const tmShort = m => { const s = tmSecs(m); return s < 60 ? s + "s" : s < 3570 ? Math.round(s / 60) + "m" : (Math.round(s / 360) / 10).toString().replace(/\.0$/, "") + "h"; }; // 45s, 12m, 4.8h: for tight spots
 
   /* ---------- views ---------- */
   const stat = (v, k, icon) => `<div class="stat"><div style="display:flex;justify-content:space-between;align-items:center"><span class="v">${v}</span>${ic(icon, 16, "var(--text-tertiary)")}</div><div class="k">${k}</div></div>`;
@@ -464,9 +474,7 @@
     const sw = t.running ? `<button class="tgt-sw" data-a="cd-toggle:${f.id}" title="${t.live ? "Hide the live countdown" : "Show the live countdown"}" aria-pressed="${t.live}">${ic(t.live ? "timer" : "timer-off", 13)}</button>` : "";
     return `<div class="stat" data-cd="${f.id}" data-live="${t.live ? 1 : 0}" title="${tip} · ${fmtShort(iso(p.date))} ${p.date.getFullYear()}${f.project.time ? ", " + fmtT(inputToMin(f.project.time)) : ""}"><div style="display:flex;justify-content:space-between;align-items:center"><span class="v">${t.v}</span>${ring}</div><div class="k tgt-k"><span class="tgt-t">${t.k}</span>${sw}</div></div>`;
   }
-  // folder page: a head (for a project its target and progress), then its subfolders and three groups — tasks and events,
-  // documents, files — each with a "+" at the end; "New" is the one action, everything else sits in "…"
-  const FD_GROUPS = [["plan", "Tasks and events", t => TYPES[t].fam === "plan"], ["docs", "Documents", t => TYPES[t].fam === "content" && t !== "file"], ["files", "Files", t => t === "file"]];
+  // folder page: Files inside the folder, under its description and (for a project) its target and progress; its timeline from "…"
   function viewFolder(id) {
     const f = folder(id);
     if (!f) return header("Folder") + emptyState("folder-x", "Folder not found", "It may have been deleted.", `<button class="btn" data-a="go:files/folders">All folders</button>`);
@@ -482,22 +490,11 @@
       const when = !t ? "No target date" : t.p.left === 0 ? "Target today" : `${fmtShort(iso(t.p.date))} · ${n} ${n === 1 ? "day" : "days"} ${over ? "over" : "left"}`;
       proj = `<button class="fd-proj" data-a="fsettings:${id}" title="Project settings">${ic("target", 14, over ? "var(--danger)" : "var(--text-tertiary)")}<span${over ? ' style="color:var(--danger)"' : ""}>${when}</span><span class="fd-prog"><span class="bar"><span style="width:${pct}%"></span></span>${pct}%</span></button>`;
     }
-    const order = (a, b) => TYPE_KEYS.indexOf(a.t) - TYPE_KEYS.indexOf(b.t) || (a.t === "todo" ? (a.x.done ? 1 : 0) - (b.x.done ? 1 : 0) : 0);
-    const add = k => `<button class="fd-add" data-a="qcfam:${{ plan: "plan", docs: "elements", files: "content" }[k]}|${id}">${ic("plus", 14)}${{ plan: "Add a task or event", docs: "Add a document", files: "Upload a file" }[k]}</button>`;
-    const sec = (label, rows, more = "") => `<section class="fd-sec"><div class="fd-sec-h label-mono">${label}</div><div class="coll-table fd-area">${rows}${more}</div></section>`;
-    const subRows = sub.map(k => `<div class="coll-row c-item" data-a="openfolder:${k.id}" data-drag="folder:${k.id}" data-drop="${k.id}" draggable="true">
-        <span class="coll-name">${folderIcon(k)}<span>${esc(k.name)}</span></span><span></span><span class="mono" style="color:var(--text-tertiary)">${k.project && modOn(k.space, "projects") ? projProgress(k) + "%" : ""}</span>
-        <button class="ib sm" data-a="fmenu:${k.id}" title="More">${ic("ellipsis", 14)}</button></div>`).join("");
-    const groups = FD_GROUPS.map(([k, label, is]) => { const list = items.filter(i => is(i.t)).sort(order); return list.length ? sec(label, list.map(i => itemRow(i)).join(""), add(k)) : ""; }).join("");
-    const body = sub.length || items.length ? (sub.length ? sec("Folders", subRows) : "") + groups
-      : `<div class="fd-none">${ic("folder-open", 20, "var(--text-tertiary)")}<span>This folder is empty.</span><button class="btn sm" data-a="qc:${id}">${ic("plus", 13)}New</button></div>`;
-    return header(crumb, { lead: folderIcon(f), actions }) + `<div class="scroll"><div class="coll fd">
-        <div class="coll-head"><span class="coll-icon">${folderIcon(f, 24)}</span><h1>${esc(f.name)}</h1></div>
-        ${f.desc ? `<p class="coll-desc">${esc(f.desc)}</p>` : ""}${proj}${body}
-      </div></div>`;
+    return viewFinder(id, (f.desc ? `<p class="coll-desc fx-desc">${esc(f.desc)}</p>` : "") + proj);
   }
   /* Inbox: three boxes — the last and next days as a timeline, what's coming up as a list, and what's overdue — under one filter */
-  const IBX_DAYS = 14, IBX_TL = 7, IBX_BACK = 7; // days in the upcoming list · days on the timeline · how far back a past event still waits for "done"
+  const IBX_DAYS = 14, IBX_TL = 60, IBX_BACK = 7; // days of a repeating event in the upcoming list · days ahead on the timeline · how far back a past event still waits for "done"
+  const IBX_AHEAD = 365, IBX_MAX = 7; // how far ahead the upcoming list looks for everything else · entries Upcoming and Overdue show before they scroll
 
   /* now and ended: what runs at this moment, and what is over and still needs "done" or a new time */
   const absMin = (date, min) => isoDiff(TODAY_ISO, date) * 1440 + min; // minutes from today 00:00
@@ -522,34 +519,39 @@
     const [k, a] = ref.split("|");
     if (k === "todo") { const x = todo(a); return x && { k, x, o: lastBlock(x), name: x.text }; }
     if (k === "event") { const o = occFind(a); return o && { k, o, x: o.ev, name: o.ev.title || "(No title)" }; }
+    if (k === "goal") { const x = D.horizons.find(g => g.id === a); return x && { k, x, name: x.title }; }
+    if (k === "review") { const x = D.decks.find(d => d.id === a); return x && { k, x, name: x.name }; }
+    if (k === "project") { const x = folder(a); return x && { k, x, name: x.name }; }
     return null;
   }
-  const revSnap = () => JSON.stringify({ events: D.events, todos: D.todos, folders: D.folders });
+  const revSnap = () => JSON.stringify({ events: D.events, todos: D.todos, folders: D.folders, horizons: D.horizons, decks: D.decks });
   function revDone(ref) {
     const r = revFind(ref); if (!r) return;
     const snap = revSnap();
     if (r.k === "event") r.x.doneOn = (r.x.doneOn || []).concat(r.o.date); else r.x.done = true;
     render(); undoToast(`${r.name} marked done`, snap);
   }
-  // "Not done": the ToDo gets a new date, a planned one also a new time for its block
+  // "Not done": the ToDo gets a new date, a planned one also a new time for its block; a goal a new target, a deck a new review day
+  const RV_KIND = { todo: ["circle", "ToDo", "Not done — when should it happen instead?"], goal: ["goal", "Goal", "Not reached yet — pick a new target day."], review: ["gallery-vertical-end", "Review", "Missed — when do you want to review this deck?"] };
   function openReschedule(ref) {
-    const r = revFind(ref); if (!r || r.k !== "todo") return;
+    const r = revFind(ref); if (!r || !RV_KIND[r.k]) return;
+    const fresh = r.k === "todo" ? !r.x.due && !r.o : r.k === "goal" && !r.x.target; // no date yet: it gets its first one
     const ev = r.o ? r.o.ev : null, date = ev && !ev.allDay && ev.start <= nowMin() ? addIso(TODAY_ISO, 1) : TODAY_ISO;
     S.rev = { ref };
     const field = (icon, body) => `<div class="ce-f">${ic(icon, 16, "var(--text-tertiary)")}<div class="ce-fb">${body}</div></div>`;
     const quick = [["Today", 0], ["Tomorrow", 1], ["In 3 days", 3], ["Next week", 7]].map(([l, n]) => `<button class="chip" data-a="rv-quick:${n}">${l}</button>`).join("");
     const when = ev && !ev.allDay ? `<input class="input ce-time" id="rv-start" type="time" step="900" value="${minToInput(ev.start)}"><span>–</span><input class="input ce-time" id="rv-end" type="time" step="900" value="${minToInput(ev.end)}">` : "";
     openLayer(`<div class="dialog rv" role="dialog" aria-modal="true" style="width:min(480px,calc(100vw - 32px))">
-      <div class="dh"><span class="pill-crumb">${ic("circle", 13)}ToDo</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">New time</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
-      <div class="db"><div class="rv-name">${esc(r.name)}</div><p class="rv-hint">Not done — when should it happen instead?</p>
+      <div class="dh"><span class="pill-crumb">${ic(RV_KIND[r.k][0], 13)}${RV_KIND[r.k][1]}</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">${fresh ? (r.k === "goal" ? "Set a target" : "Set a date") : r.k === "todo" ? "New time" : r.k === "goal" ? "New target" : "New review day"}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
+      <div class="db"><div class="rv-name">${esc(r.name)}</div><p class="rv-hint">${fresh ? (r.k === "goal" ? "When do you want to reach it?" : "When should it happen?") : RV_KIND[r.k][2]}</p>
         ${field("calendar-clock", `<div class="rv-quick">${quick}</div><div class="ce-when"><input class="input ce-date" id="rv-date" type="date" value="${date}">${when}</div>`)}</div>
-      <div class="df"><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="rv-save">Save new time</button></div></div>`, l => l.querySelector("#rv-date").focus());
+      <div class="df"><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="rv-save">${fresh ? "Save date" : "Save new time"}</button></div></div>`, l => l.querySelector("#rv-date").focus());
   }
   function saveReschedule() {
     const r = S.rev && revFind(S.rev.ref), v = id => { const el = layer && layer.querySelector("#" + id); return el ? el.value : ""; }, date = v("rv-date");
-    if (!r || r.k !== "todo" || !date) return;
+    if (!r || !RV_KIND[r.k] || !date) return;
     const snap = revSnap();
-    r.x.due = fmtDay(fromIso(date));
+    if (r.k === "goal") r.x.target = date; else if (r.k === "review") r.x.sr.next = date; else r.x.due = fmtDay(fromIso(date));
     if (r.o) { // the planned ToDo's time block moves along
       const o = r.o, ev = o.ev, span = isoDiff(o.date, o.end), d = { date, endDate: span ? addIso(date, span) : undefined };
       if (!ev.allDay) { d.start = inputToMin(v("rv-start")); d.end = inputToMin(v("rv-end")); if (!span && d.end <= d.start) d.end = Math.min(1440, d.start + CP().duration); }
@@ -564,25 +566,37 @@
     const r = revFind(ref); if (!r) return;
     if (r.k === "todo") return openPanel("todo", r.x.id);
     if (r.k === "event") return openEditor(r.o.key);
+    if (r.k === "goal") return openItem("goal", r.x.id);
+    if (r.k === "review") return openItem("deck", r.x.id);
+    if (r.k === "project") return go("folder/" + r.x.id);
   }
   // an event occurrence counts as done once its day is in doneOn (one entry per occurrence, so a series stays open)
   const occDone = o => (o.ev.doneOn || []).includes(o.date);
+  // goals with a target, decks with a next review and projects (folders) with a target date, as inbox entries:
+  // upcoming until their moment has passed (a whole day: until it ends), overdue after that; a finished project drops out
+  const IBX_META = { todo: ["circle", "ToDo"], event: ["calendar", "Event"], goal: ["goal", "Goal"], review: ["gallery-vertical-end", "Review"], project: ["target", "Project"] };
+  const ibxFolder = i => i.k === "project" ? i.x.id : i.x.folder || null;
+  const ibxName = i => i.k === "event" ? evTitle(i.x) : esc(i.k === "todo" ? i.x.text : i.k === "goal" ? i.x.title : i.x.name);
+  function ibxDated() {
+    const out = [], add = (k, x, date, tm) => out.push({ k, x, date, tm, s: tm == null ? null : absMin(date, tm), end: absMin(date, tm == null ? 1440 : tm), ref: k + "|" + x.id });
+    D.horizons.forEach(g => { if (g.target) add("goal", g, g.target, g.targetTime ? inputToMin(g.targetTime) : null); });
+    D.decks.forEach(k => { if (k.sr && k.sr.on && k.sr.next) add("review", k, k.sr.next, null); });
+    if (modHere("projects")) D.folders.forEach(f => { const p = f.project && projTime(f); if (p && projProgress(f) < 100) add("project", f, iso(p.date), f.project.time ? inputToMin(f.project.time) : null); });
+    return out;
+  }
   // what's coming up from now on: open ToDos (at their time block, else on their due day), events that aren't over yet
   // and goals with a target; each { k, x, o?, date, s, e } — s/e in minutes from today 00:00, s null when it covers the day
-  function ibxUpcoming(days) {
-    const now = nowMin(), to = addIso(TODAY_ISO, days - 1), out = [];
+  // series: a repeating event (and a public holiday) only within that many days, else they would fill the list
+  function ibxUpcoming(days, series = days) {
+    const now = nowMin(), to = addIso(TODAY_ISO, days - 1), sTo = addIso(TODAY_ISO, series - 1), out = [];
     calOccs(TODAY_ISO, to).forEach(o => {
-      const ev = o.ev; if (ev.rsvp === "no") return;
+      const ev = o.ev; if (ev.rsvp === "no" || ((ev.rrule || String(ev.id).startsWith("hol-")) && o.date > sTo)) return;
       const [s, e] = occSpan(o); if (e <= now) return;
       const x = ev.todo ? todo(ev.todo) : ev; if (!x || (ev.todo && x.done)) return;
       out.push({ k: ev.todo ? "todo" : "event", x, o, date: o.date < TODAY_ISO ? TODAY_ISO : o.date, s: ev.allDay || o.end !== o.date ? null : s, e });
     });
     D.todos.forEach(t => { const d = !t.done && t.due && !planned(t) && dueIso(t); if (d && d >= TODAY_ISO && d <= to) out.push({ k: "todo", x: t, date: d, s: null }); });
-    D.horizons.forEach(g => {
-      if (!g.target || g.target < TODAY_ISO || g.target > to) return;
-      const s = g.targetTime ? absMin(g.target, inputToMin(g.targetTime)) : null;
-      if (s == null || s >= now) out.push({ k: "goal", x: g, date: g.target, s });
-    });
+    ibxDated().forEach(i => { if (i.end > now && i.date >= TODAY_ISO && i.date <= to) out.push(i); });
     const at = i => i.s == null ? -1 : i.s;
     return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || at(a) - at(b));
   }
@@ -593,14 +607,16 @@
       const ev = o.ev; if (ev.todo || ev.rsvp === "no" || String(ev.id).startsWith("hol-") || occDone(o)) return;
       const end = occSpan(o)[1]; if (end <= now) out.push({ k: "event", x: ev, o, date: o.date, end, ref: "event|" + o.key });
     });
+    ibxDated().forEach(i => { if (i.end <= now) out.push(i); });
     return out.sort((a, b) => b.end - a.end);
   }
   // the inbox filter, kept per browser: which kinds, which folder (with its subfolders; "none" = no folder) and the order of all three boxes
-  const IBX_KINDS = [["todo", "ToDos"], ["event", "Events"], ["goal", "Goals"]];
+  const IBX_KINDS = [["todo", "ToDos"], ["event", "Events"], ["goal", "Goals"], ["review", "Reviews"], ["project", "Projects"]];
+  const ibxKinds = () => IBX_KINDS.filter(([k]) => k === "review" ? modHere("learn") : k === "project" ? modHere("projects") : true);
   const IBX_ORDERS = [["time", "Time"], ["type", "Type"], ["folder", "Folder"], ["prio", "Priority"]];
   function ibxFilter() {
     const f = S.ibxF = S.ibxF || store.get("ibxF", {}) || {};
-    f.types = Object.assign({ todo: true, event: true, goal: true }, f.types);
+    f.types = Object.assign({ todo: true, event: true, goal: true, review: true, project: true }, f.types);
     if (!IBX_ORDERS.some(([k]) => k === f.order)) f.order = "time";
     if (!f.folder || (f.folder !== "none" && !folder(f.folder))) f.folder = "";
     return f;
@@ -616,19 +632,21 @@
   function viewInbox() {
     const F = ibxFilter(), now = nowMin();
     const inFolder = F.folder === "" ? () => true : F.folder === "none" ? x => !x.folder : (ids => x => ids.has(x.folder))(new Set(subtreeIds(F.folder)));
-    const allUp = ibxUpcoming(IBX_DAYS).filter(i => inFolder(i.x)), allOver = ibxOverdue().filter(i => inFolder(i.x));
-    const up = allUp.filter(i => F.types[i.k]), over = allOver.filter(i => F.types[i.k]);
-    const filtered = F.folder !== "" || IBX_KINDS.some(([k]) => !F.types[k]);
-    const KIND = { todo: "ToDo", event: "Event", goal: "Goal" }, KINDS = Object.fromEntries(IBX_KINDS);
-    const kindIcon = i => i.k === "todo" ? "circle" : i.k === "goal" ? "goal" : i.x.type === "focus" ? "headphones" : "calendar";
-    const name = i => i.k === "event" ? evTitle(i.x) : esc(i.k === "todo" ? i.x.text : i.x.title);
-    const open = i => i.k === "goal" ? "open:goal|" + i.x.id : i.k === "todo" ? "rev-open:todo|" + i.x.id : "rev-open:event|" + i.o.key;
+    const kinds = ibxKinds(), shown = i => F.types[i.k] && kinds.some(([k]) => k === i.k), inF = i => inFolder({ folder: ibxFolder(i) });
+    const allUp = ibxUpcoming(IBX_AHEAD, IBX_DAYS).filter(inF), allOver = ibxOverdue().filter(inF);
+    const up = allUp.filter(shown), over = allOver.filter(shown);
+    const filtered = F.folder !== "" || kinds.some(([k]) => !F.types[k]);
+    const KIND = Object.fromEntries(Object.entries(IBX_META).map(([k, m]) => [k, m[1]])), KINDS = Object.fromEntries(IBX_KINDS);
+    const kindIcon = i => i.k === "event" && i.x.type === "focus" ? "headphones" : IBX_META[i.k][0];
+    const name = ibxName;
+    const open = i => i.k === "goal" ? "open:goal|" + i.x.id : i.k === "todo" ? "rev-open:todo|" + i.x.id : i.k === "event" ? "rev-open:event|" + i.o.key : "rev-open:" + i.ref;
     const pr = i => i.k === "todo" && i.x.prio ? prio(i.x.prio) : null;
-    const sub = (i, when) => [i.k === "event" && i.x.type === "focus" ? "Focus time" : KIND[i.k], pr(i) && pr(i).name, when, i.k === "event" && i.x.loc ? esc(i.x.loc) : "", esc(folderName(i.x.folder))].filter(Boolean).join(" · ");
+    const sub = (i, when) => [i.k === "event" && i.x.type === "focus" ? "Focus time" : KIND[i.k], pr(i) && pr(i).name, when, i.k === "event" && i.x.loc ? esc(i.x.loc) : "", i.k === "project" ? "" : esc(folderName(i.x.folder))].filter(Boolean).join(" · ");
+    const lead = i => i.k === "todo" || i.k === "event" ? check(i) : `<span class="ibx-kind">${ic(kindIcon(i), 14)}</span>`;
     const check = i => `<span class="ibx-ck" data-a="rev-done:${i.k}|${i.k === "todo" ? i.x.id : i.o.key}" title="Mark done"></span>`;
     const live = i => i.s != null && i.s <= now;
     // the short time of an entry: its start (or "Now"), else what kind of whole-day entry it is
-    const at = i => live(i) ? "Now" : i.s != null ? fmtT(i.k === "goal" ? inputToMin(i.x.targetTime) : i.o.ev.start) : i.k === "todo" ? "Due" : i.k === "goal" ? "Target" : i.o.end !== i.o.date ? "Until " + fmtShort(i.o.end) : "All day";
+    const at = i => live(i) ? "Now" : i.s != null ? fmtT(i.o ? i.o.ev.start : i.tm) : i.k === "todo" ? "Due" : i.k === "goal" || i.k === "project" ? "Target" : i.k === "review" ? "Review" : i.o.end !== i.o.date ? "Until " + fmtShort(i.o.end) : "All day";
     const span = i => live(i) ? `Now · ${spanText(i.e - now)} left` : i.o && i.s != null ? fmtT(i.o.ev.start) + " – " + fmtT(i.o.ev.end) : at(i);
     const dayName = d => { const n = isoDiff(TODAY_ISO, d); return n === 0 ? "Today" : n === 1 ? "Tomorrow" : fromIso(d).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" }); };
     const dayShort = d => { const n = isoDiff(TODAY_ISO, d); return n === 0 ? "Today" : n === 1 ? "Tomorrow" : fromIso(d).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }); };
@@ -640,7 +658,7 @@
     const G = {
       time: { key: i => i.date, rank: d => d, icon: () => "", label: d => dayName(d) },
       type: { key: i => i.k, rank: k => IBX_KINDS.findIndex(([x]) => x === k), icon: k => ic(kindIcon({ k, x: {} }), 13), label: k => KINDS[k] },
-      folder: { key: i => i.x.folder || "", rank: fRank, icon: id => folder(id) ? folderIcon(folder(id), 13) : ic("folder-x", 13), label: id => folder(id) ? esc(folder(id).name) : "No folder" },
+      folder: { key: i => ibxFolder(i) || "", rank: fRank, icon: id => folder(id) ? folderIcon(folder(id), 13) : ic("folder-x", 13), label: id => folder(id) ? esc(folder(id).name) : "No folder" },
       prio: { key: i => pr(i) ? i.x.prio : 9, rank: p => p, icon: p => p === 9 ? ic("ellipsis", 13) : ic(prio(p).icon, 13, prio(p).color), label: p => p === 9 ? "Everything else" : prio(p).name },
     }[F.order];
     const byRank = rank => (a, b) => { const x = rank(a[0]), y = rank(b[0]); return x < y ? -1 : x > y ? 1 : 0; };
@@ -649,24 +667,29 @@
       : groups(list, G.key, G.rank).map(([k, l]) => `<div class="ibx-day label-mono"><span class="ibx-gh">${G.icon(k)}${G.label(k)}</span></div>${l.map(row).join("")}`).join("");
 
     // filter bar: kinds (with the Timelines legend), folder, order
-    const glyph = { todo: `<i class="tlv-pt p-todo"></i>`, event: `<i class="tlv-pt p-ev" style="--c:var(--text-secondary)"></i>`, goal: ic("flag", 12, "var(--hl)") };
+    const glyph = { todo: `<i class="tlv-pt p-todo"></i>`, event: `<i class="tlv-pt p-ev" style="--c:var(--text-secondary)"></i>`, goal: ic("flag", 12, "var(--hl)"), review: ic("gallery-vertical-end", 12, "var(--text-secondary)"), project: ic("target", 12, "var(--text-secondary)") };
     const nOf = k => allUp.filter(i => i.k === k).length + allOver.filter(i => i.k === k).length;
     const fName = F.folder === "" ? "All folders" : F.folder === "none" ? "No folder" : esc(folderName(F.folder));
+    // the filters: in the Timeline header, beside its title (a line of their own below it when they don't fit; they filter Upcoming and Overdue too);
+    // the order is a small menu so they fit, and "back to today" closes the line
     const bar = `<div class="ibx-bar">
-      <div class="tlv-layers" role="group" aria-label="Show">${IBX_KINDS.map(([k, l]) => `<button class="tlv-ly${F.types[k] ? " on" : ""}" data-a="ibx-type:${k}" aria-pressed="${F.types[k]}">${glyph[k]}${l}</button>`).join("")}</div>
+      <div class="tlv-layers" role="group" aria-label="Show">${kinds.map(([k, l]) => `<button class="tlv-ly${F.types[k] ? " on" : ""}" data-a="ibx-type:${k}" aria-pressed="${F.types[k]}">${glyph[k]}${l}</button>`).join("")}</div>
       <button class="tlv-ly ibx-fsel${F.folder ? " on" : ""}" data-a="ibx-folder" aria-haspopup="menu">${F.folder && F.folder !== "none" ? folderIcon(folder(F.folder), 12) : ic(F.folder ? "folder-x" : "folders", 12)}<span>${fName}</span>${ic("chevron-down", 12)}</button>
       ${filtered ? `<button class="btn sm ghost" data-a="ibx-reset">Clear</button>` : ""}
-      <span class="spacer"></span><span class="ibx-bar-l">Sort by</span>
-      <div class="seg" role="group" aria-label="Sort by">${IBX_ORDERS.map(([k, l]) => `<button class="${F.order === k ? "on" : ""}" data-a="ibx-order:${k}" aria-pressed="${F.order === k}">${l}</button>`).join("")}</div></div>`;
+      <span class="ibx-bar-end"><button class="tlv-ly ibx-sort" data-a="ibx-sortmenu" aria-haspopup="menu" title="Sort by">${ic("arrow-down-up", 12)}<span>${IBX_ORDERS.find(([k]) => k === F.order)[1]}</span>${ic("chevron-down", 12)}</button>
+      <button class="ib sm" data-a="tl-today" title="Back to today  ·  Ctrl + wheel zooms, Shift + wheel scrolls">${ic("locate-fixed", 14)}</button></span></div>`;
 
     // timeline: the Timelines chart over the last and the next days — one lane per folder, or per kind / priority when sorted by that
-    const from = addIso(TODAY_ISO, -IBX_BACK), to = addIso(TODAY_ISO, IBX_DAYS - 1), own = F.order === "type" || F.order === "prio";
+    // it reaches further than the lists: back to the oldest overdue ToDo (at most 90 days) and IBX_TL days ahead; Ctrl + wheel zooms it, Shift + wheel scrolls it
+    const old = over.map(i => i.date).filter(Boolean).sort()[0] || TODAY_ISO, from = [addIso(TODAY_ISO, -90), [addIso(TODAY_ISO, -IBX_BACK), old].sort()[0]].sort()[1];
+    const to = addIso(TODAY_ISO, IBX_TL - 1), own = F.order === "type" || F.order === "prio";
+    const tlUp = ibxUpcoming(IBX_TL).filter(i => inF(i) && shown(i));
     const laneOf = new Map();
-    [...over, ...up].filter(i => i.date >= from && i.date <= to).forEach(i => {
-      const k = own ? G.key(i) : i.x.folder || null;
+    [...over, ...tlUp].filter(i => i.date >= from && i.date <= to && i.k !== "project").forEach(i => { // a project's target shows in its folder's lane
+      const k = own ? G.key(i) : ibxFolder(i);
       if (!laneOf.has(k)) laneOf.set(k, { pts: [], spans: [], tags: [], heat: {} });
       const l = laneOf.get(k);
-      if (i.k === "goal") l.tags.push({ k: "goal", x: i.x, d: i.x.target });
+      if (i.k === "goal" || i.k === "review") l.tags.push({ k: i.k, x: i.x, d: i.date });
       else if (i.k === "event" && i.o.end !== i.o.date) l.spans.push({ k: "event", x: i.x, a: i.o.date, b: i.o.end });
       else l.pts.push({ k: i.k, x: i.x, d: i.k === "event" ? i.o.date : i.date });
     });
@@ -675,35 +698,44 @@
       if (!own) return Object.assign(l, { fid: k, f: folder(k), n });
       return Object.assign(l, { fid: null, f: null, n, side: `<div class="tlv-side"><div class="tlv-fn">${G.icon(k)}<span>${G.label(k)}</span></div><div class="tlv-meta">${n} ${n === 1 ? "item" : "items"}</div></div>` });
     });
-    const chart = lanes.length ? tlChart(null, null, { lanes, from, to, px: 38, corner: { type: "Type", prio: "Priority" }[F.order] || "Folders" }) : "";
+    const chart = lanes.length ? tlChart(null, null, { lanes, from, to, px: S.ibxPx, corner: { type: "Type", prio: "Priority" }[F.order] || "Folders" }) : "";
 
     // upcoming: ToDos can be ticked off right here; past the time order each row also says its day
-    const upRow = i => `<div class="ibx-row ibx-up${live(i) ? " live" : ""}${i.k !== "event" ? selRow(i.x.id, i.k) : ""}" data-a="${open(i)}">${i.k === "todo" ? check(i) : `<span class="ibx-kind">${ic(kindIcon(i), 14)}</span>`}
+    const upRow = i => `<div class="ibx-row ibx-up${live(i) ? " live" : ""}${i.k === "todo" || i.k === "goal" ? selRow(i.x.id, i.k) : ""}" data-a="${open(i)}">${i.k === "todo" ? check(i) : `<span class="ibx-kind">${ic(kindIcon(i), 14)}</span>`}
       <span class="ibx-txt"><span class="ibx-t">${name(i)}</span><span class="ibx-s">${sub(i)}</span></span><span class="ibx-when">${F.order === "time" || live(i) ? span(i) : dayShort(i.date) + " · " + at(i)}</span></div>`;
-    const undated = F.types.todo ? D.todos.filter(t => !t.done && !t.due && !planned(t) && inFolder(t)).length : 0;
-    const upBody = (up.length ? grouped(up, upRow) : empty("calendar-check", `Nothing coming up in the next ${IBX_DAYS} days`))
-      + (undated ? `<button class="ibx-more" data-a="go:pin/todos">${undated} ${undated === 1 ? "ToDo" : "ToDos"} without a date</button>` : "");
+    // seven entries show, the rest scrolls inside the box (see ibxFit)
+    const upBody = up.length ? `<div class="ibx-list" data-keepy="up">${grouped(up, upRow)}</div>` : empty("calendar-check", "Nothing coming up");
+
+    // no date: open ToDos without a due day or time block, and goals without a target; a click opens one, the calendar button gives it a date
+    const none = [...D.todos.filter(t => !t.done && !t.due && !planned(t)).map(t => ({ k: "todo", x: t, ref: "todo|" + t.id })),
+      ...D.horizons.filter(g => !g.target).map(g => ({ k: "goal", x: g, ref: "goal|" + g.id }))].filter(i => inF(i) && shown(i));
+    const ndRow = i => `<div class="ibx-row ibx-nd${selRow(i.x.id, i.k)}" data-a="${open(i)}">${lead(i)}
+      <span class="ibx-txt"><span class="ibx-t">${name(i)}</span><span class="ibx-s">${sub(i)}</span></span>
+      <button class="ib sm" data-a="rev-later:${i.ref}" title="${i.k === "goal" ? "Set a target" : "Give it a date"}">${ic("calendar-plus", 14)}</button></div>`;
 
     // overdue: tick it off, or (ToDos) give it a new date; in time order the latest first, without labels
     const ago = r => lateText(r, now), was = wasText;
-    const odRow = r => `<div class="ibx-row ibx-od${r.k === "todo" ? selRow(r.x.id) : ""}" data-a="rev-open:${r.ref}">${check(r)}
+    const later = r => r.k === "project" ? `<button class="ib sm" data-a="fsettings:${r.x.id}" title="Change the target date">${ic("calendar-clock", 14)}</button>`
+      : RV_KIND[r.k] ? `<button class="ib sm" data-a="rev-later:${r.ref}" title="${r.k === "todo" ? "Not done: pick a new date" : r.k === "goal" ? "Pick a new target" : "Pick a new review day"}">${ic("calendar-clock", 14)}</button>` : '<span class="ibx-gap"></span>';
+    const odRow = r => `<div class="ibx-row ibx-od${r.k === "todo" || r.k === "goal" ? selRow(r.x.id, r.k) : ""}" data-a="rev-open:${r.ref}">${lead(r)}
       <span class="ibx-txt"><span class="ibx-t">${name(r)}</span><span class="ibx-s">${sub(r, was(r))}</span></span>
-      <span class="ibx-late">${ago(r)}</span>${r.k === "todo" ? `<button class="ib sm" data-a="rev-later:${r.ref}" title="Not done: pick a new date">${ic("calendar-clock", 14)}</button>` : '<span class="ibx-gap"></span>'}</div>`;
+      <span class="ibx-late">${ago(r)}</span>${later(r)}</div>`;
 
     const date = TODAY.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
     return header("Inbox", { lead: ic("inbox", 16, "var(--text-secondary)"), actions: `<span class="ibx-date">${date}</span>` }) + `<div class="scroll"><div class="home ibx">
-      ${bar}
-      ${card("ibx-tl-card", "Timeline", `<span class="ibx-n">Last ${IBX_BACK} · next ${IBX_DAYS} days</span>`, modHere("projects") ? `<button class="btn sm ghost" data-a="go:plan/timelines">Roadmap</button>` : "",
+      ${card("ibx-tl-card", "Timeline", `<span class="ibx-n" title="Ctrl + mouse wheel zooms, Shift + mouse wheel scrolls sideways">${fmtShort(from)} – ${fmtShort(to)}</span>${bar}`, "",
         chart ? `<div class="ibx-tl-scroll" data-keepx="inbox">${chart}</div>` : empty("chart-gantt", "Nothing on the timeline"))}
       <div class="ibx-cols">
-        ${card("ibx-up-card", "Upcoming", "", `<button class="ib sm" data-a="qcfam:plan|" title="New ToDo, event or goal">${ic("plus", 14)}</button>`, `<div class="ibx-list">${upBody}</div>`)}
-        ${card("ibx-od-card", "Overdue", over.length ? `<span class="ibx-n late">${over.length}</span>` : "", "", over.length ? `<div class="ibx-list">${grouped(over, odRow, F.order === "time")}</div>` : empty("circle-check", "Nothing overdue"))}
+        ${card("ibx-up-card", "Upcoming", up.length ? `<span class="ibx-n">${up.length}</span>` : "", `<button class="ib sm" data-a="qcfam:plan|" title="New ToDo, event or goal">${ic("plus", 14)}</button>`, upBody)}
+        ${card("ibx-od-card", "Overdue", over.length ? `<span class="ibx-n late">${over.length}</span>` : "", "", over.length ? `<div class="ibx-list" data-keepy="od">${grouped(over, odRow, F.order === "time")}</div>` : empty("circle-check", "Nothing overdue"))}
+        ${card("ibx-nd-card", "No date", none.length ? `<span class="ibx-n">${none.length}</span>` : "", "", none.length ? `<div class="ibx-list" data-keepy="nd">${grouped(none, ndRow, F.order === "time")}</div>` : empty("calendar-check", "Everything has a date"))}
       </div>
     </div></div>`;
   }
   // an overdue entry: how long ago it was, and when it was meant to happen
-  const lateText = (r, now) => { const d = r.o ? isoDiff(r.o.end, TODAY_ISO) : -dayDiff(r.x.due); return d <= 0 ? spanText(Math.max(1, now - r.end)) + " ago" : d === 1 ? "Yesterday" : d + " days ago"; };
-  const wasText = r => r.o ? fmtShort(r.o.date) + (r.o.ev.allDay ? "" : ", " + fmtT(r.o.ev.start)) : "due " + fmtShort(dueIso(r.x));
+  const lateText = (r, now) => { const d = r.o ? isoDiff(r.o.end, TODAY_ISO) : r.k === "todo" ? -dayDiff(r.x.due) : isoDiff(r.date, TODAY_ISO); return d <= 0 ? spanText(Math.max(1, now - r.end)) + " ago" : d === 1 ? "Yesterday" : d + " days ago"; };
+  const wasText = r => r.o ? fmtShort(r.o.date) + (r.o.ev.allDay ? "" : ", " + fmtT(r.o.ev.start)) : r.k === "todo" ? "due " + fmtShort(dueIso(r.x))
+    : (r.k === "review" ? "review " : "target ") + fmtShort(r.date) + (r.tm != null ? ", " + fmtT(r.tm) : "");
   const dueText = t => { const n = dayDiff(t.due); return n === 0 ? "Today" : n === 1 ? "Tomorrow" : n < 7 ? parseDue(t.due).toLocaleDateString("en-GB", { weekday: "short" }) : fmtShort(dueIso(t)); };
 
   /* ---------- Start: one page over every space — what's overdue, the calendar, open ToDos and goals, then the spaces ---------- */
@@ -721,8 +753,8 @@
     const open = route => `<button class="btn sm ghost" data-a="go:${route}">Open</button>`;
 
     // Inbox: what is over and not done yet
-    const over = ibxOverdue().map(r => row("rev-open:" + r.ref, ck(r.k, r.k === "todo" ? r.x.id : r.o.key), r.k === "event" ? evTitle(r.x) : esc(r.x.text),
-      sub(r.k === "todo" ? "ToDo" : "Event", wasText(r), spaceName(r.x)), `<span class="ibx-late">${lateText(r, now)}</span>`));
+    const over = ibxOverdue().map(r => row("rev-open:" + r.ref, r.k === "todo" || r.k === "event" ? ck(r.k, r.k === "todo" ? r.x.id : r.o.key) : `<span class="ibx-kind">${ic(IBX_META[r.k][0], 14)}</span>`, ibxName(r),
+      sub(IBX_META[r.k][1], wasText(r), spaceName(r.x)), `<span class="ibx-late">${lateText(r, now)}</span>`));
     // Calendar: the rest of today, then tomorrow
     const dayOccs = d => calOccs(d, d).filter(o => o.ev.rsvp !== "no" && (d !== TODAY_ISO || occSpan(o)[1] > now)).sort((a, b) => (isBar(b) - isBar(a)) || (a.ev.start || 0) - (b.ev.start || 0));
     const occRow = o => { const ev = o.ev, td = ev.todo && todo(ev.todo), hol = String(ev.id).startsWith("hol-");
@@ -777,6 +809,104 @@
       <div class="st-spaces">${D.spaces.map(spCard).join("")}</div>
     </div></div>`;
   }
+  /* ---------- Files: a file manager over the space's folders, like the Finder; a folder's page is the same view inside it ---------- */
+  // what a folder holds as Files shows it: its subfolders, then everything in it (a ToDo's calendar blocks belong to the ToDo);
+  // at the top, the space's folders and everything that is in no folder
+  const fxItems = fid => itemsIn(fid).filter(({ t, x }) => !(t === "event" && x.todo));
+  const fxCount = f => kids(f.id).length + fxItems(f.id).length;
+  const fxRoute = r => r === "files/all" || r === "files/folders" || r.startsWith("folder/");
+  const fxName = (t, x) => t === "folder" ? x.name : TYPES[t].name(x);
+  const fxOpen = key => { const [t, id] = key.split(":"); if (t === "folder") return A.openfolder(id); openItem(t, id); };
+  function fxSelect(key) {
+    S.fsel = key || null;
+    document.querySelectorAll(".fx [data-fsel]").forEach(x => x.classList.toggle("sel", x.dataset.fsel === S.fsel));
+    const el = S.fsel && document.querySelector(`.fx [data-fsel="${S.fsel}"]`); el && el.scrollIntoView({ block: "nearest" });
+  }
+  function fxRename(id) { if (!folder(id)) return; S.fsel = "folder:" + id; S.frename = id; render(); focusEdit(`[data-edit="folder-name:${id}"]`); }
+  // a new folder right here, named "New folder" (2, 3 …) and ready to be renamed
+  function fxNewFolder(fid) {
+    const sp = fid ? (folder(fid) || {}).space : S.space || lastSpaceId(), taken = new Set(kids(fid).filter(k => fid || k.space === sp).map(k => k.name));
+    let name = "New folder", n = 2; while (taken.has(name)) name = "New folder " + n++;
+    const f = { id: uid("f"), name, parent: fid, icon: "folder", color: "", desc: "" };
+    if (!fid) f.space = sp; else revealFolder(fid);
+    D.folders.push(f); fxRename(f.id);
+  }
+  function viewFinder(fid, head = "") {
+    const list = S.fview === "list", byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+    const subs = kids(fid).map(x => ({ t: "folder", x })).sort((a, b) => byName(a.x.name, b.x.name));
+    const items = fxItems(fid).sort((a, b) => byName(fxName(a.t, a.x), fxName(b.t, b.x)));
+    // by kind: a group per kind, folders first; by name: folders on top, then everything else in one list
+    const groups = S.fsort === "name" ? [["", subs.concat(items)]] : [["folder", subs], ...TYPE_KEYS.map(t => [t, items.filter(i => i.t === t)])].filter(g => g[1].length);
+    const key = e => e.t + ":" + e.x.id, ren = e => e.t === "folder" && S.frename === e.x.id;
+    const sub = ({ t, x }) => t === "folder" ? (n => n + (n === 1 ? " item" : " items"))(fxCount(x)) : t === "sticky" ? "" : itemDetail(t, x);
+    const small = ({ t, x }) => t === "folder" ? folderIcon(x, 16) : t === "sticky" ? ic("sticky-note", 16, stkCol(x)[1]) : ic(TYPES[t].icon(x), 16, "var(--text-secondary)");
+    const big = ({ t, x }) => t === "folder" ? folderIcon(x, 46) : t === "sticky" ? `<span class="fx-stk" style="--c:${stkCol(x)[0]};--b:${stkCol(x)[1]}">${esc((x.text || "").slice(0, 70))}</span>` : ic(TYPES[t].icon(x), 32);
+    const name = e => ren(e) ? `<span class="fx-name editable" contenteditable="true" data-edit="folder-name:${e.x.id}" spellcheck="false">${esc(e.x.name)}</span>` : `<span class="fx-name">${esc(fxName(e.t, e.x))}</span>`;
+    const attrs = e => `data-fsel="${key(e)}" data-drag="${key(e)}"${e.t === "folder" ? ` data-drop="${e.x.id}"` : ""} draggable="${ren(e) ? "false" : "true"}"`;
+    const cls = e => ` k-${e.t}${S.fsel === key(e) ? " sel" : ""}${e.t === "todo" && e.x.done ? " done" : ""}`;
+    const tile = e => `<div class="fx-tile${cls(e)}" ${attrs(e)} title="${esc(fxName(e.t, e.x))}"><span class="fx-ic">${big(e)}</span>${name(e)}<span class="fx-sub">${sub(e)}</span></div>`;
+    const row = e => `<div class="fx-row${cls(e)}" ${attrs(e)}><span class="fx-n">${small(e)}${name(e)}</span><span class="fx-k">${e.t === "folder" ? "Folder" : TYPES[e.t].label}</span><span class="fx-i">${sub(e)}</span>
+      <button class="ib sm" data-a="${e.t === "folder" ? "fmenu:" + e.x.id : "imenu:" + e.t + "|" + e.x.id}" title="More">${ic("ellipsis", 14)}</button></div>`;
+    const body = groups.map(([t, es]) => {
+      const closed = !!t && S.closedSecs.has("fx-" + t);
+      const gh = t ? `<button class="fx-gh" data-a="sec:fx-${t}" aria-expanded="${!closed}">${ic(closed ? "chevron-right" : "chevron-down", 12)}<span class="label-mono">${t === "folder" ? "Folders" : TYPES[t].plural}</span><span class="fx-gn">${es.length}</span></button>` : "";
+      return gh + (closed ? "" : list ? `<div class="fx-list">${es.map(row).join("")}</div>` : `<div class="fx-grid">${es.map(tile).join("")}</div>`);
+    }).join("");
+    const path = fid ? fpath(fid) : [];
+    const crumb = `<span class="fx-cr${fid ? "" : " cur"}" data-a="go:files/all" data-drop="">Files</span>` + path.map((p, n) => ` <span class="crumb-sep">›</span> <span class="fx-cr${n === path.length - 1 ? " cur" : ""}" data-a="openfolder:${p.id}" data-drop="${p.id}">${esc(p.name)}</span>`).join("");
+    const nav = `<span class="fx-nav"><button class="ib" data-a="fx-back" title="Back"${S.fback.length ? "" : " disabled"}>${ic("chevron-left")}</button><button class="ib" data-a="fx-fwd" title="Forward"${S.ffwd.length ? "" : " disabled"}>${ic("chevron-right")}</button></span>`;
+    const actions = `<div class="seg fx-view" role="group" aria-label="View"><button class="${list ? "" : "on"}" data-a="fx-view:grid" title="Icons" aria-pressed="${!list}">${ic("layout-grid", 14)}</button><button class="${list ? "on" : ""}" data-a="fx-view:list" title="List" aria-pressed="${list}">${ic("list", 14)}</button></div>
+      <button class="btn sm" data-a="fx-sort" title="Sort">${ic("arrow-up-down", 13)}${S.fsort === "name" ? "Name" : "Kind"}</button>
+      ${fid ? `<button class="ib" data-a="fmenu:${fid}" title="More">${ic("ellipsis")}</button>` : ""}
+      <button class="btn sm" data-a="fx-newfolder:${fid || ""}">${ic("folder-plus", 13)}New folder</button><button class="btn sm primary" data-a="qc:${fid || ""}">${ic("plus", 13)}New</button>`;
+    const n = subs.length + items.length;
+    const empty = `<div class="fx-empty">${ic("folder-open", 40, "var(--text-tertiary)")}<b>${fid ? "This folder is empty" : "Nothing here yet"}</b><span>Make a folder, or drag something in here.</span>
+      <div class="acts"><button class="btn" data-a="fx-newfolder:${fid || ""}">${ic("folder-plus", 14)}New folder</button><button class="btn primary" data-a="qc:${fid || ""}">${ic("plus", 14)}New</button></div></div>`;
+    return header(crumb, { lead: nav + (fid ? folderIcon(folder(fid)) : ic("files", 16, "var(--text-secondary)")), actions }) +
+      `<div class="scroll"><div class="fx${list ? " is-list" : ""}">${head}
+        ${n ? (list ? `<div class="fx-row head"><span>Name</span><span class="fx-k">Kind</span><span class="fx-i">Info</span><span></span></div>` : "") + body : empty}
+        ${n ? `<div class="fx-foot">${[subs.length && `${subs.length} ${subs.length === 1 ? "folder" : "folders"}`, items.length && `${items.length} ${items.length === 1 ? "item" : "items"}${fid ? "" : " without a folder"}`].filter(Boolean).join(" · ")}</div>` : ""}
+      </div></div>`;
+  }
+  // arrows move the selection (up and down to the nearest one in the row above or below), Enter opens it, F2 renames a folder,
+  // Delete (or Ctrl + Backspace) moves it to the trash
+  function fxKey(e) {
+    if (!fxRoute(S.route) || (S.route.startsWith("folder/") && S.ftab === "timeline")) return false;
+    const tiles = [...document.querySelectorAll(".fx [data-fsel]")], k = e.key; if (!tiles.length) return false;
+    const i = tiles.findIndex(x => x.dataset.fsel === S.fsel);
+    if (e.altKey || ((e.metaKey || e.ctrlKey) && k !== "Backspace")) return false;
+    if (k === "Enter" && i >= 0) { fxOpen(S.fsel); return true; }
+    if (k === "F2" && i >= 0 && S.fsel.startsWith("folder:")) { fxRename(S.fsel.split(":")[1]); return true; }
+    if ((k === "Delete" || (k === "Backspace" && (e.metaKey || e.ctrlKey))) && i >= 0) {
+      const [t, id] = S.fsel.split(":"); if (t === "folder") deleteFolderDialog(id); else { S.fsel = tiles[i + 1] ? tiles[i + 1].dataset.fsel : tiles[i - 1] ? tiles[i - 1].dataset.fsel : null; trashItem(t, id); render(); }
+      return true;
+    }
+    if (!/^Arrow(Left|Right|Up|Down)$/.test(k)) return false;
+    if (i < 0) { fxSelect(tiles[0].dataset.fsel); return true; }
+    let j = k === "ArrowLeft" ? i - 1 : k === "ArrowRight" ? i + 1 : -1;
+    if (j < 0 && /Up|Down/.test(k)) {
+      const r = tiles[i].getBoundingClientRect(), cx = r.left + r.width / 2, down = k === "ArrowDown";
+      const cand = tiles.map((t, n) => ({ n, r: t.getBoundingClientRect() })).filter(c => down ? c.r.top > r.top + 4 : c.r.top < r.top - 4);
+      if (cand.length) { const top = down ? Math.min(...cand.map(c => c.r.top)) : Math.max(...cand.map(c => c.r.top));
+        j = cand.filter(c => Math.abs(c.r.top - top) < 4).sort((a, b) => Math.abs(a.r.left + a.r.width / 2 - cx) - Math.abs(b.r.left + b.r.width / 2 - cx))[0].n; }
+    }
+    if (tiles[j]) fxSelect(tiles[j].dataset.fsel);
+    return true;
+  }
+
+  /* ---------- Work: stickies, quick notes on coloured cards ---------- */
+  const STICKY_COLORS = { amber: ["var(--amber-900)", "var(--amber-500)"], green: ["var(--green-900)", "var(--green-500)"], blue: ["var(--blue-900)", "var(--blue-500)"], violet: ["var(--violet-900)", "var(--violet-500)"], gray: ["var(--bg-hover)", "var(--border-strong)"] };
+  const stkCol = x => STICKY_COLORS[x && x.color] || STICKY_COLORS.amber;
+  function viewStickies(selId) {
+    const card = s => { const c = stkCol(s), f = folder(s.folder);
+      return `<div class="sticky-card${s.id === selId ? " sel" : ""}" data-drag="sticky:${s.id}" style="--c:${c[0]};--b:${c[1]}">
+        <div class="editable sticky-text" contenteditable="true" data-edit="sticky:${s.id}" data-ph="Write a sticky…">${esc(s.text)}</div>
+        <div class="sticky-foot"><span class="chip sticky-folder${f ? "" : " is-empty"}" data-a="move:sticky|${s.id}" title="Move to folder">${f ? folderIcon(f, 12) : ic("folder-plus", 12)}${f ? esc(f.name) : "Folder"}</span><span class="spacer"></span>
+          <button class="ib sm" data-a="sticky-color:${s.id}" title="Colour">${ic("palette", 13)}</button><button class="ib sm" data-a="imenu:sticky|${s.id}" title="More">${ic("ellipsis", 13)}</button></div></div>`; };
+    return header("Stickies", { lead: ic("sticky-note", 16, "var(--text-secondary)"), actions: `<button class="btn sm primary" data-a="sticky-add">${ic("plus", 13)}New sticky</button>` }) +
+      `<div class="scroll"><div class="stk-wrap">${D.stickies.length ? "" : `<p class="coll-desc">Stickies are quick notes on coloured cards. Write something down before it becomes a ToDo or a note.</p>`}
+        <div class="stickies">${D.stickies.map(card).join("")}<button class="sticky-new" data-a="sticky-add">${ic("plus", 18)}<span>New sticky</span></button></div></div></div>`;
+  }
   /* ---------- Work: notes and canvas ---------- */
   // Notes: overview of all notes as cards; a single note opens full width (no list column)
   function viewNotes(id) {
@@ -824,9 +954,8 @@
         <button class="ib sm" data-a="canvas-menu:${b.id}" title="More">${ic("ellipsis", 14)}</button></div>`).join("");
     return header("Canvas", { lead: ic("shapes", 16, "var(--text-secondary)"), actions: `<button class="ib" data-a="palette" title="Search  ${MOD}+S">${ic("search")}</button>` }) +
       `<div class="scroll"><div class="coll">
-        <div class="coll-head"><span class="coll-icon">${ic("shapes", 24)}</span><h1>Canvas</h1><span class="chip" style="cursor:default">${ic("lock", 12)}Private</span><span class="spacer"></span>
+        <div class="coll-head"><span class="coll-icon">${ic("shapes", 24)}</span><h1>Canvas</h1><span class="spacer"></span>
           <button class="btn primary" data-a="canvas-add">New canvas</button></div>
-        <p class="coll-desc">Free-form boards for cards and stickies. Double-click a board to add a card.</p>
         ${D.canvases.length ? `<div class="coll-table"><div class="coll-row c5 head"><span>Canvas name</span><span>Cards</span><span>Stickies</span><span>Last activity</span><span></span></div>${rows}</div>`
           : emptyState("shapes", "No canvases yet", "A canvas is a free-form board for cards and stickies.", `<button class="btn primary" data-a="canvas-add">New canvas</button>`)}
       </div></div>`;
@@ -835,7 +964,7 @@
     if (!id) return viewCanvasOverview();
     const board = D.canvases.find(b => b.id === id);
     if (!board) return header("Canvas") + emptyState("shapes", "Canvas not found", "It may have been deleted.", `<button class="btn" data-a="go:work/canvas">All canvases</button>`);
-    const items = board.items.map(c => `<div class="cv-item${c.kind === "sticky" ? " sticky" : ""}" data-cv="${c.id}" style="left:${c.x}px;top:${c.y}px;width:${c.w}px${c.kind === "sticky" ? `;background:${STICKY_COLORS[c.color || "amber"][0]};border-color:${STICKY_COLORS[c.color || "amber"][1]}` : ""}">
+    const items = board.items.map(c => `<div class="cv-item${c.kind === "sticky" ? " sticky" : ""}" data-cv="${c.id}" style="left:${c.x}px;top:${c.y}px;width:${c.w}px${c.kind === "sticky" ? `;background:${stkCol(c)[0]};border-color:${stkCol(c)[1]}` : ""}">
         <div class="cv-grip" title="Drag to move">${ic("grip-horizontal", 14)}<span class="spacer"></span><button class="ib sm" data-a="cv-del:${c.id}" title="Remove">${ic("x", 12)}</button></div>
         <div class="cv-text editable" contenteditable="true" data-edit="canvas:${c.id}" data-ph="Type something…">${esc(c.text)}</div></div>`).join("");
     return header(`<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:work/canvas">Canvas</span> <span class="crumb-sep">›</span> ${esc(board.name)}`, { lead: ic("shapes", 16, "var(--text-secondary)"), mid: `<span class="mono" style="color:var(--text-tertiary);margin-left:6px">Double-click to add a card · drag the handle to move</span>`,
@@ -846,6 +975,7 @@
     switch (parts[1]) {
       case "notes": return viewNotes(parts[2]);
       case "canvas": return viewCanvas(parts[2]);
+      case "stickies": return viewStickies(parts[2]);
       default: return viewNotes();
     }
   }
@@ -1073,6 +1203,7 @@
   const TL_MIN = 1.5, TL_MAX = 1440; // zoom limits in pixels per day
   S.tlPx = Math.min(TL_MAX, Math.max(TL_MIN, +store.get("tlPx", TL_PX[store.get("tlScale", "quarter")] || TL_PX.quarter) || TL_PX.quarter));
   // what the ruler shows at a scale: hours from 240px a day, days from 18px, weeks from 6px, otherwise only months
+  S.ibxPx = Math.min(TL_MAX, Math.max(TL_MIN, +store.get("ibxPx", 38) || 38)); // the inbox timeline zooms on its own
   const tlMode = px => px >= 240 ? "day" : px >= 18 ? "month" : px >= 6 ? "quarter" : "year";
   const tlNowMin = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
   S.tlEmpty = store.get("tlEmpty", false); // show folders with nothing dated, too
@@ -1088,8 +1219,8 @@
     if (L.event) { evs.filter(e => !multi(e)).forEach(e => pts.push({ k: "event", x: e, d: e.date })); evs.filter(multi).forEach(e => spans.push({ k: "event", x: e, a: e.date, b: e.endDate })); }
     if (L.goal) D.horizons.filter(g => own(g) && g.target).forEach(g => tags.push({ k: "goal", x: g, d: g.target }));
     if (L.review) D.decks.filter(own).forEach(k => { k.sessions.forEach(s => pts.push({ k: "session", x: k, s, d: s.date })); if (k.sr.on) tags.push({ k: "review", x: k, d: k.sr.next }); });
-    const heat = L.time ? heatOf(fid) : {};
-    return { fid, f, pts, spans, tags, heat, n: pts.length + spans.length + tags.length + Object.keys(heat).length };
+    const heat = L.time ? heatOf(fid) : {}, log = L.time ? D.timeLog.filter(e => logFolder(e) === fid) : [];
+    return { fid, f, pts, spans, tags, heat, log, n: pts.length + spans.length + tags.length + Object.keys(heat).length };
   }
   // a goal's target as text: the day, plus the time when it has one
   const goalWhen = g => fmtShort(g.target) + (g.targetTime ? ", " + fmtT(inputToMin(g.targetTime)) : "");
@@ -1138,9 +1269,9 @@
 
     tlClusters = [];
     // logged time per day (Month) or per week from Monday (Quarter, Year)
-    const weekly = mode === "quarter" || mode === "year", cellKey = d => weekly ? addIso(d, -((fromIso(d).getDay() + 6) % 7)) : d, nowCell = cellKey(TODAY_ISO);
+    const weekly = mode === "quarter" || mode === "year", cellKey = d => weekly ? addIso(d, -((fromIso(d).getDay() + 6) % 7)) : d;
     const cellsOf = l => { const out = {}; Object.entries(l.heat).filter(([d]) => inRange(d)).forEach(([d, m]) => { const k = cellKey(d); out[k] = (out[k] || 0) + m; }); return out; };
-    const maxCell = Math.max(1, ...lanes.flatMap(l => Object.values(cellsOf(l))));
+    const maxCell = Math.max(1, ...lanes.flatMap(l => Object.values(cellsOf(l)))), cw = px * (weekly ? 7 : 1);
     const lane = l => {
       const g = l.f, depth = g ? fpath(g.id).length - (opts.base ? fpath(opts.base).length : 1) : 0;
       // once hours show, one-day events become bars from their start to their end
@@ -1155,7 +1286,27 @@
         .filter(it => (it.a ? it.b >= s0 && it.a < iso(t1) : inRange(it.d))).sort((p, q) => p.x0 - q.x0);
       items.forEach(it => { let r = rows.findIndex(end => end + 8 <= it.x0); if (r < 0) { r = rows.length; rows.push(0); } rows[r] = it.ext; it.row = r; });
       const heat = Object.entries(l.heat).filter(([d]) => inRange(d)), PT = groups.length ? 30 : 0, bottom = 12 + PT + rows.length * 30;
-      const H = Math.max(68, bottom + (heat.length ? 34 : 0) + 10);
+      // tracked time: blocks like the event bars, but hatched with a dashed edge; at day level each entry sits at its own time
+      // (entries without a time make one block for their day), otherwise one block per day (Month) or week (Quarter, Year)
+      // whose hatching gets stronger with the hours; a click opens the entry, or lists the entries of the block
+      const tlog = (l.log || []).filter(e => inRange(e.date)), tb = [], tRows = [];
+      if (mode === "day") {
+        tlog.filter(e => e.start != null).forEach(e => tb.push({ x0: X(e.date) + px * e.start / 1440, x1: X(e.date) + px * (e.start + e.min) / 1440, m: e.min, a: e.date, b: e.date, list: [e], timed: true }));
+        const loose = {}; tlog.filter(e => e.start == null).forEach(e => (loose[e.date] = loose[e.date] || []).push(e));
+        Object.entries(loose).forEach(([d, es]) => tb.push({ x0: X(d) + 2, x1: X(d) + px - 2, m: tmSum(es), a: d, b: d, list: es }));
+      } else {
+        const by = {}; tlog.forEach(e => (by[cellKey(e.date)] = by[cellKey(e.date)] || []).push(e));
+        Object.entries(by).forEach(([d, es]) => tb.push({ x0: X(d) + 1, x1: X(d) + cw - 1, m: tmSum(es), a: d, b: weekly ? addIso(d, 6) : d, list: es }));
+      }
+      tb.sort((p, q) => p.x0 - q.x0).forEach(t => { let r = tRows.findIndex(end => end + 2 <= t.x0); if (r < 0) { r = tRows.length; tRows.push(0); } tRows[r] = t.x1; t.row = r; });
+      const H = Math.max(68, bottom + tRows.length * 30 + 10);
+      const tBar = t => {
+        const w = Math.max(t.x1 - t.x0, 3), one = t.list.length === 1 ? t.list[0] : null, f = d => fmtShort(d) + (d.slice(0, 4) !== TODAY_ISO.slice(0, 4) ? " " + d.slice(0, 4) : "");
+        const tip = t.timed ? `Tracked · ${tmWhat(one)}\n${f(one.date)} · ${fmtT(one.start)} – ${fmtT(Math.round(one.start + one.min))} · ${tmDur(one.min)}`
+          : `Tracked · ${tmShort(t.m)}\n${t.a !== t.b ? (weekly ? "Week of " : "") + f(t.a) : f(t.a)}\n` + t.list.slice(0, 6).map(e => `${tmWhat(e)} · ${tmDur(e.min)}`).join("\n") + (t.list.length > 6 ? `\n+${t.list.length - 6} more` : "");
+        const named = one && (t.timed || w >= 130), k = t.timed ? 1 : .45 + .55 * Math.min(1, t.m / maxCell), cls = (w < 34 ? " is-tiny" : w < 70 ? " is-tight" : "") + (t.a <= TODAY_ISO && TODAY_ISO <= t.b ? " now" : "");
+        return `<button class="tlv-bar b-time${cls}" style="left:${t.x0}px;top:${bottom + t.row * 30 + 4}px;width:${w}px;--k:${k.toFixed(2)}" data-a="${one ? "tm-open:" + one.id : `tl-time:${t.a}|${t.b}|${l.fid || ""}`}" data-tip="${esc(tip)}"><span class="tlv-bl">${ic("timer", 12)}<span>${esc(named ? tmWhat(one) : tmShort(t.m))}</span>${named && w >= 150 ? `<em>${tmShort(t.m)}</em>` : ""}</span></button>`;
+      };
       const mk = grp => {
         const p = grp[0], top = 12 + 15;
         if (grp.length > 1) { tlClusters.push(grp); return `<button class="tlv-cl" style="left:${p.cx}px;top:${top}px" data-a="tl-cl:${tlClusters.length - 1}" data-tip="${esc(grp.length + " items · " + fmtShort(grp[0].d) + (grp[grp.length - 1].d !== grp[0].d ? " – " + fmtShort(grp[grp.length - 1].d) : "") + "\n" + grp.map(q => "· " + tlTip(q).split("\n")[0]).join("\n"))}">${grp.length}</button>`; }
@@ -1171,9 +1322,7 @@
         const w = Math.max(it.x1 - it.x0, 4);
         return `<button class="tlv-bar b-event${w < 60 ? " is-tight" : ""}" style="left:${it.x0}px;top:${top}px;width:${w}px;--c:${evColor(it.x)}" data-a="${tlAct(it)}" data-drag="event:${it.x.id}" draggable="true" data-tip="${tip}"><span class="tlv-bl">${ic("calendar", 12)}<span>${lbl}</span></span></button>`;
       };
-      // time: a small bar per day (Month) or week (Quarter, Year), on one scale for all lanes; only the busiest and the current one carry a number
-      const total = heat.reduce((s, [, m]) => s + m, 0), cells = Object.entries(cellsOf(l)), peak = Math.max(0, ...cells.map(([, m]) => m)), cw = px * (weekly ? 7 : 1), bw = Math.min(24, Math.max(2, cw - 2));
-      const heatRow = cells.length ? `<div class="tlv-time" style="top:${bottom + 2}px">${cells.map(([d, m]) => `<i class="${d === nowCell ? "now" : ""}" style="left:${X(d)}px;width:${cw}px" data-tip="${esc((weekly ? "Week of " : "") + fmtShort(d) + "\n" + fmtMin(m) + " logged")}"><b style="width:${bw}px;height:${Math.max(2, Math.round(m / maxCell * 20))}px"></b>${(m === peak || d === nowCell) && cw >= 18 ? `<em>${fmtMin(m)}</em>` : ""}</i>`).join("")}</div>` : "";
+      const total = heat.reduce((s, [, m]) => s + m, 0);
       // left column: name, what is open, the time logged, and the project's progress
       const open = l.pts.filter(p => p.k === "todo" && !p.x.done), late = open.filter(p => p.d < TODAY_ISO).length, due = l.tags.filter(t => t.k === "review" && t.d <= TODAY_ISO).length;
       const meta = [open.length && `${open.length} open`, late && `<span class="late">${late} overdue</span>`, due && `${due} review${due > 1 ? "s" : ""} due`, total && fmtMin(total)].filter(Boolean).join(" · ") || (l.n ? [[l.tags.filter(x => x.k === "goal").length, "goal"], [l.tags.filter(x => x.k === "review").length, "deck"]].filter(([n]) => n).map(([n, w]) => n + " " + w + (n > 1 ? "s" : "")).join(" · ") || "Nothing open" : "Nothing dated yet");
@@ -1183,9 +1332,9 @@
           ${g && g.project ? `<div class="tlv-prog"><span class="bar"><span style="width:${projProgress(g)}%"></span></span><span class="mono">${projProgress(g)}%${g.project.target ? " · " + esc(g.project.target) : ""}</span></div>` : ""}
           <button class="ib sm tlv-add" data-a="tl-add:${l.fid || ""}" title="Add to this timeline">${ic("plus", 14)}</button></div>`;
       const ghost = l.n ? "" : `<button class="tlv-ghost" style="left:${Math.min(nowX + 14, W - 300)}px" data-a="tl-add:${l.fid || ""}">${ic("plus", 13)}Add a ToDo, event, goal or deck</button>`;
-      return `<div class="tlv-lane" style="height:${H}px">${side}<div class="tlv-cv" style="width:${W}px">${groups.map(mk).join("")}${items.map(item).join("")}${heatRow}${ghost}</div></div>`;
+      return `<div class="tlv-lane" style="height:${H}px">${side}<div class="tlv-cv" style="width:${W}px">${groups.map(mk).join("")}${items.map(item).join("")}${tb.map(tBar).join("")}${ghost}</div></div>`;
     };
-    return `<div class="tlv"${opts.px ? ' data-fixed="1"' : ""} data-now="${nowX}" data-t0="${X(TODAY_ISO)}" data-px="${px}"${mode === "day" ? ` data-s0="${s0}" data-n="${N}"` : ""}>${ruler}
+    return `<div class="tlv"${opts.fixed ? ' data-fixed="1"' : ""} data-days="${N}" data-now="${nowX}" data-t0="${X(TODAY_ISO)}" data-px="${px}"${mode === "day" ? ` data-s0="${s0}" data-n="${N}"` : ""}>${ruler}
       <div class="tlv-body"><div class="tlv-grid${mode === "day" ? " days" : ""}" style="width:${W}px;--px:${px}px">${grid}<i class="tlv-now" style="left:${nowX}px"></i></div>${lanes.map(lane).join("")}</div></div>`;
   }
   // toolbar: layers (also the legend), empty folders (to add to them), scale and today
@@ -1209,6 +1358,25 @@
     }
     tl.querySelector(".tlv-mos").innerHTML = days; tl.querySelector(".tlv-ticks").innerHTML = hours;
   }
+  // Upcoming and Overdue: seven entries show, the rest scrolls inside the box (cut above the 8th entry, or above its day label);
+  // the box keeps that height, and the scroll survives a render
+  const ibxKeep = {};
+  function ibxFit() {
+    document.querySelectorAll(".ibx-list[data-keepy]").forEach(el => {
+      const top = el.scrollTop; el.style.maxHeight = ""; el.classList.remove("is-capped");
+      const rows = el.querySelectorAll(".ibx-row"); if (rows.length <= IBX_MAX) return;
+      let cut = rows[IBX_MAX]; if (cut.previousElementSibling && cut.previousElementSibling.classList.contains("ibx-day")) cut = cut.previousElementSibling;
+      el.style.maxHeight = Math.round(cut.getBoundingClientRect().top - el.getBoundingClientRect().top) + "px"; el.classList.add("is-capped"); el.scrollTop = top;
+    });
+  }
+  function ibxAfterRender() {
+    ibxFit();
+    document.querySelectorAll(".ibx-list[data-keepy]").forEach(el => {
+      const k = el.dataset.keepy; if (ibxKeep[k]) el.scrollTop = ibxKeep[k];
+      el.addEventListener("scroll", () => { ibxKeep[k] = el.scrollTop; }, { passive: true });
+    });
+  }
+  window.addEventListener("resize", () => ibxFit());
   // after every render: keep each timeline's sideways scroll, or bring today into view the first time
   const tlKeep = {};
   function tlAfterRender() {
@@ -1230,13 +1398,14 @@
     const delta = (e.deltaY || e.deltaX) * (e.deltaMode === 1 ? 16 : 1); // browsers may report Shift + wheel as deltaX
     if (!e.ctrlKey) { el.scrollLeft += delta; return; }
     const side = (tl.querySelector(".tlv-corner") || {}).offsetWidth || TL_SIDE, x = e.clientX - el.getBoundingClientRect().left;
-    if (!tlZoom) tlZoom = { key: el.dataset.keepx, x, day: (el.scrollLeft + x - side) / S.tlPx, side, f: 1 };
+    const cur = +tl.dataset.px, inbox = el.dataset.keepx === "inbox"; // the inbox has its own scale and stops where its whole range fits
+    if (!tlZoom) tlZoom = { key: el.dataset.keepx, x, day: (el.scrollLeft + x - side) / cur, side, f: 1, cur, inbox, lo: inbox ? Math.max(TL_MIN, (el.clientWidth - side) / (+tl.dataset.days || 1)) : TL_MIN };
     tlZoom.f *= Math.exp(-delta * .0018);
     if (tlZoom.raf) return;
     tlZoom.raf = requestAnimationFrame(() => {
       const z = tlZoom; tlZoom = null;
-      const px = Math.min(TL_MAX, Math.max(TL_MIN, S.tlPx * z.f)); if (Math.abs(px - S.tlPx) < .01) return;
-      S.tlPx = px; store.set("tlPx", px);
+      const px = Math.min(TL_MAX, Math.max(z.lo, z.cur * z.f)); if (Math.abs(px - z.cur) < .01) return;
+      if (z.inbox) { S.ibxPx = px; store.set("ibxPx", px); } else { S.tlPx = px; store.set("tlPx", px); }
       tlKeep[z.key] = Math.max(0, z.side + z.day * px - z.x); // the same day stays under the pointer
       render();
     });
@@ -1269,29 +1438,41 @@
     tipEl.style.top = (r.top - h - 8 < 8 ? r.bottom + 8 : r.top - h - 8) + "px";
   });
   /* ---------- time tracking: a timer, entries by day, a week grid and reports, all on D.timeLog ---------- */
-  const POMO_MIN = 25, TM_IDLE = 10 * 6e4; // a Pomodoro block; how long away counts as idle
+  const POMO_MIN = 25, TM_IDLE = 10 * 6e4, TM_SHORT = 5; // a Pomodoro block; how long away counts as idle; seconds too short to keep (a click by mistake)
   const tmElapsed = () => Date.now() - D.timer.start;
-  const tmClock = () => fmtClock(D.timer.pomo ? Math.max(0, POMO_MIN * 6e4 - tmElapsed()) : tmElapsed());
+  const tmPomo = () => Math.max(1, Math.min(600, +D.timer.pomoMin || POMO_MIN)); // the countdown's length in minutes (25 unless chosen)
+  const tmClock = () => fmtClock(D.timer.pomo ? Math.max(0, tmPomo() * 6e4 - tmElapsed()) : tmElapsed());
   // "Read chapter 3 #bio" → the note and its tags
   const tmSplit = text => ({ tags: [...new Set((text.match(/#[\p{L}\p{N}_-]+/gu) || []).map(t => t.slice(1)))], note: text.replace(/#[\p{L}\p{N}_-]+/gu, "").replace(/\s+/g, " ").trim() });
   const tmText = e => [e.note || "", ...(e.tags || []).map(t => "#" + t)].join(" ").trim();
   const tmAllTags = () => [...new Set(D.timeLog.flatMap(e => e.tags || []))].sort();
   function tmStart() { const T = D.timer; T.running = true; T.start = Date.now(); delete T.away; render(); }
+  // the title an entry gets from its ToDo or deck (a note, when there is one, comes before it)
+  const tmOwnTitle = e => (e.todo && (todo(e.todo) || {}).text) || (e.deck && (D.decks.find(k => k.id === e.deck) || {}).name) || "";
+  const tmDay = () => iso(new Date(D.timer.start)); // the day the running timer counts for
   function tmStop() {
     const T = D.timer; if (!T.running) return;
-    const at = new Date(T.start), min = Math.max(1, Math.round(tmElapsed() / 6e4)), { note, tags } = tmSplit(T.note), t = todo(T.todo);
-    const e = { id: uid("tm"), date: iso(at), start: at.getHours() * 60 + at.getMinutes(), min: T.pomo ? Math.min(POMO_MIN, min) : min, folder: T.folder || (t && t.folder) || null };
-    if (note) e.note = note; if (tags.length) e.tags = tags; if (t) e.todo = t.id;
+    const at = new Date(T.start), secs = Math.round(tmElapsed() / 1000), { note, tags } = tmSplit(T.note), t = todo(T.todo);
+    const reset = () => { Object.assign(T, { running: false, start: 0, note: "", folder: null, todo: null, deck: null, entry: null }); delete T.away; };
+    if (secs < TM_SHORT) { reset(); render(); return toast(`Under ${TM_SHORT} seconds · nothing saved`); }
+    const add = (T.pomo ? Math.min(tmPomo() * 60, secs) : secs) / 60; // to the second
+    // always a session of its own, from when the timer started (a continued one takes over the details, the old one stays as it was)
+    const e = { id: uid("tm"), date: iso(at), start: at.getHours() * 60 + at.getMinutes(), min: Math.round(add * 60) / 60, folder: T.folder || (t && t.folder) || null };
     D.timeLog.push(e);
-    Object.assign(T, { running: false, start: 0, note: "", folder: null, todo: null }); delete T.away;
-    render(); toast(tmDur(e.min) + " tracked" + (e.folder ? " in " + folderName(e.folder) : ""));
+    const own = (t && t.text) || (T.deck && (D.decks.find(k => k.id === T.deck) || {}).name) || ""; // a title that only repeats the ToDo or deck is not kept as a note
+    if (note && note !== own) e.note = note; else delete e.note;
+    if (tags.length) e.tags = tags; else delete e.tags;
+    if (t) e.todo = t.id; else delete e.todo;
+    if (T.deck) e.deck = T.deck; else delete e.deck;
+    reset();
+    render(); toast(`${tmDur(e.min)} tracked · ${tmWhat(e)}`);
   }
-  // start again on what an entry was about; a running timer is saved first
+  // Play on a session: the timer takes over all of it and records a new session; Play on the running one stops it
   function tmContinue(id) {
     const e = D.timeLog.find(x => x.id === id); if (!e) return;
-    const text = tmText(e), fid = logFolder(e), td = e.todo || null;
+    if (D.timer.running && D.timer.entry === id) return tmStop();
     if (D.timer.running) tmStop();
-    Object.assign(D.timer, { note: text, folder: fid, todo: td }); tmStart();
+    Object.assign(D.timer, { note: tmText(e) || tmOwnTitle(e), folder: logFolder(e), todo: e.todo || null, deck: e.deck || null, entry: e.id }); tmStart();
   }
   // idle detection: back after a while away with the timer running, the away time can be kept or dropped
   function tmAwayCheck() {
@@ -1302,30 +1483,40 @@
       <div class="df"><button class="btn" data-a="tm-away:${ms}">Remove away time</button><button class="btn primary" data-a="close">Keep it</button></div></div>`);
   }
   document.addEventListener("visibilitychange", () => { if (!D.timer.running) return; if (document.hidden) { D.timer.away = Date.now(); store.set("data", D); } else tmAwayCheck(); });
-  function tmEntryRow(e) {
-    const f = folder(logFolder(e)), range = e.start != null ? fmtT(e.start) + " – " + fmtT(e.start + e.min) : "";
-    const sub = [f && esc(f.name), ...(e.tags || []).map(t => "#" + esc(t)), range].filter(Boolean).join(" · ");
-    return `<div class="ibx-row" data-a="tm-open:${e.id}">${f ? folderIcon(f, 15) : ic("timer", 15, "var(--text-tertiary)")}<span class="ibx-txt"><span class="ibx-t">${esc(tmWhat(e))}</span>${sub ? `<span class="ibx-s">${sub}</span>` : ""}</span>
-      <span class="ibx-tools"><button class="ib sm" data-a="tm-cont:${e.id}" title="Continue">${ic("play", 13)}</button><button class="ib sm" data-a="tm-menu:${e.id}" title="More">${ic("ellipsis", 14)}</button></span><span class="mono tm-dur">${tmDur(e.min)}</span></div>`;
+  // one session: a slim line with its start, what it was, the folder and tags, and how long; play and "…" on hover
+  function tmEntryRow(e, noT) {
+    const f = folder(logFolder(e)), tags = (e.tags || []).map(t => "#" + esc(t)).join(" "), on = D.timer.running && D.timer.entry === e.id;
+    return `<div class="tw-row${on ? " is-on" : ""}" data-a="tm-open:${e.id}">${noT ? "" : `<span class="tw-t">${e.start != null ? fmtT(e.start) : ""}</span>`}<span class="tw-w">${esc(tmWhat(e))}</span>
+      <span class="tw-m">${f ? folderIcon(f, 12) + `<span>${esc(f.name)}</span>` : ""}${tags ? `<span class="tw-tags">${tags}</span>` : ""}</span>
+      <span class="tw-tools"><button class="ib sm tw-play${on ? " on" : ""}" data-a="tm-cont:${e.id}" title="${on ? "Stop" : "Continue tracking"}" aria-label="${on ? "Stop" : "Continue tracking"}">${ic(on ? "square" : "play", 12)}</button><button class="ib sm" data-a="tm-menu:${e.id}" title="More">${ic("ellipsis", 13)}</button></span>
+      <span class="tw-dur">${tmDur(e.min)}</span></div>`;
   }
-  function tmEntries() {
-    const days = [...new Set(D.timeLog.map(e => e.date))].sort().reverse(), shown = days.slice(0, S.tmDays);
-    if (!days.length) return `<div class="box ibx-empty fd-empty">${ic("timer", 16, "var(--text-tertiary)")}Nothing tracked yet. Start the timer or add time by hand.</div>`;
-    const label = d => d === TODAY_ISO ? "Today" : d === addIso(TODAY_ISO, -1) ? "Yesterday" : WEEKDAYS[(fromIso(d).getDay() + 6) % 7] + ", " + fmtShort(d);
-    return shown.map(d => { const list = D.timeLog.filter(e => e.date === d).sort((a, b) => (b.start ?? -1) - (a.start ?? -1));
-      return `<section class="ibx-card tm-day"><div class="ibx-card-h"><h2 class="ibx-h2">${label(d)}</h2><span class="mono tm-dur" style="margin-left:auto">${tmDur(tmSum(list))}</span></div><div>${list.map(tmEntryRow).join("")}</div></section>`; }).join("")
-      + (days.length > shown.length ? `<div class="tm-more"><button class="btn sm" data-a="tm-more">Show older days</button></div>` : "");
+  // the running timer as a session line on its day, when it is not growing a session of that day
+  function tmLiveRow(noT) {
+    const T = D.timer, t = todo(T.todo), src = T.entry && D.timeLog.find(x => x.id === T.entry), f = folder(T.folder || (t && t.folder)), { note, tags } = tmSplit(T.note);
+    const what = note || (t && t.text) || (T.deck && (D.decks.find(k => k.id === T.deck) || {}).name) || (src ? tmWhat(src) : "") || "Tracked time", d = new Date(T.start);
+    return `<div class="tw-row is-on is-live">${noT ? "" : `<span class="tw-t">${fmtT(d.getHours() * 60 + d.getMinutes())}</span>`}<span class="tw-w">${esc(what)}</span>
+      <span class="tw-m">${f ? folderIcon(f, 12) + `<span>${esc(f.name)}</span>` : ""}${tags.length ? `<span class="tw-tags">${tags.map(x => "#" + esc(x)).join(" ")}</span>` : ""}</span>
+      <span class="tw-tools"><button class="ib sm tw-play on" data-a="timer" title="Stop" aria-label="Stop">${ic("square", 12)}</button></span><span class="tw-dur" data-tm-up>${fmtClock(tmElapsed())}</span></div>`;
   }
-  // the week as a grid: a row per folder, a click on a day adds time there
-  function tmWeekGrid() {
-    const mon = addIso(thisMonday, -7 * S.tmWeek), dates = WEEKDAYS.map((_, i) => addIso(mon, i)), list = tmIn(mon, dates[6]);
-    const fids = [...new Set(list.map(logFolder))].sort((a, b) => a === null ? 1 : b === null ? -1 : folderName(a).localeCompare(folderName(b)));
-    const hrs = m => m ? tmDur(m) : "–", cell = (d, fid, m) => `<button class="ts-h tm-cell${d === TODAY_ISO ? " today" : ""}${m ? "" : " zero"}" data-a="tm-add:${d}|${fid || ""}" title="Add time on ${fmtShort(d)}">${hrs(m)}</button>`;
-    const head = `<div class="ts-row ts-head"><span>Folder</span>${dates.map((d, i) => `<span class="${d === TODAY_ISO ? "today" : ""}">${WEEKDAYS[i]} ${fromIso(d).getDate()}</span>`).join("")}<span>Total</span></div>`;
-    const rows = fids.map(fid => { const f = folder(fid), own = list.filter(e => logFolder(e) === fid); return `<div class="ts-row"><span class="ts-name"${f ? ` data-a="openfolder:${f.id}"` : ""}>${f ? folderIcon(f, 15) : ic("folder-x", 15, "var(--text-tertiary)")}<span>${f ? esc(f.name) : "No folder"}</span></span>${dates.map(d => cell(d, fid, tmSum(own.filter(e => e.date === d)))).join("")}<span class="ts-h total">${tmDur(tmSum(own))}</span></div>`; }).join("");
-    const foot = `<div class="ts-row ts-foot"><span>Total</span>${dates.map(d => `<span class="ts-h${d === TODAY_ISO ? " today" : ""}">${hrs(tmSum(list.filter(e => e.date === d)))}</span>`).join("")}<span class="ts-h total">${tmDur(tmSum(list))}</span></div>`;
-    return `<div class="tm-range"><button class="ib sm" data-a="tm-week:1" title="Previous week">${ic("chevron-left", 15)}</button><button class="ib sm" data-a="tm-week:-1" title="Next week"${S.tmWeek ? "" : " disabled"}>${ic("chevron-right", 15)}</button><span class="tm-range-l">${fmtShort(mon)} – ${fmtShort(dates[6])}</span>${S.tmWeek ? `<button class="btn sm" data-a="tm-week:0">This week</button>` : ""}</div>
-      <div class="ibx-card tm-grid"><div class="ts">${head}${rows || `<div class="box ibx-empty fd-empty">${ic("calendar-range", 16, "var(--text-tertiary)")}Nothing tracked this week.</div>`}${foot}</div></div>`;
+  // Sessions: a week at a glance (a column per day with its hours and a hatched line, a click jumps to the day or adds time),
+  // the week's total and goal, and below the week's sessions, newest day first
+  function tmSessions() {
+    const mon = addIso(thisMonday, -7 * S.tmWeek), dates = WEEKDAYS.map((_, i) => addIso(mon, i)), list = tmIn(mon, dates[6]), total = tmSum(list), goal = D.timeGoal;
+    const liveDay = D.timer.running ? tmDay() : null, ghost = liveDay && liveDay >= mon && liveDay <= dates[6] ? liveDay : null; // the running timer as its own line on its day
+    const per = dates.map(d => tmSum(list.filter(e => e.date === d))), max = Math.max(1, ...per), noT = !ghost && !list.some(e => e.start != null); // no start times this week: no time column
+    const name = S.tmWeek === 0 ? "This week" : S.tmWeek === 1 ? "Last week" : "";
+    const head = `<div class="tw-head"><span class="tw-nav"><button class="ib sm" data-a="tm-week:1" title="Previous week">${ic("chevron-left", 15)}</button><button class="ib sm" data-a="tm-week:-1" title="Next week"${S.tmWeek ? "" : " disabled"}>${ic("chevron-right", 15)}</button></span>
+      <b>${name || fmtShort(mon) + " – " + fmtShort(dates[6])}</b>${name ? `<span class="tw-sub">${fmtShort(mon)} – ${fmtShort(dates[6])}</span>` : ""}${S.tmWeek ? `<button class="btn sm" data-a="tm-week:0">This week</button>` : ""}
+      <span class="spacer"></span><span class="tw-total">${tmDur(total)}</span>
+      <button class="tw-goal${goal ? "" : " is-empty"}" data-a="tm-goal" title="Weekly goal">${goal ? `<span class="tw-gbar"><i style="width:${Math.min(100, total / goal * 100)}%"></i></span>${Math.round(total / goal * 100)}% of ${tmShort(goal)}` : ic("target", 13) + "Goal"}</button></div>`;
+    const days = `<div class="tw-days">${dates.map((d, i) => { const fut = d > TODAY_ISO && !per[i];
+      return `<button class="tw-d${d === TODAY_ISO ? " today" : ""}${per[i] ? "" : " zero"}" data-a="tm-day:${d}"${fut ? " disabled" : ""} title="${per[i] ? fmtShort(d) + ": " + tmDur(per[i]) : fut ? fmtShort(d) : "Add time on " + fmtShort(d)}">
+        <span class="tw-dn">${WEEKDAYS[i]}<em>${fromIso(d).getDate()}</em></span><span class="tw-dv">${per[i] ? tmShort(per[i]) : fut ? "" : "–"}</span><span class="tw-dl"><i style="width:${per[i] / max * 100}%"></i></span></button>`; }).join("")}</div>`;
+    const label = (d, i) => d === TODAY_ISO ? `<b>Today</b><span>${WEEKDAYS[i]}, ${fmtShort(d)}</span>` : d === addIso(TODAY_ISO, -1) ? `<b>Yesterday</b><span>${WEEKDAYS[i]}, ${fmtShort(d)}</span>` : `<b>${WEEKDAYS[i]}</b><span>${fmtShort(d)}</span>`;
+    const groups = dates.map((d, i) => [d, i]).reverse().filter(([d, i]) => per[i] || d === ghost).map(([d, i]) => { const es = list.filter(e => e.date === d).sort((a, b) => (b.start ?? -1) - (a.start ?? -1));
+      return `<section class="tw-day" id="tw-${d}"><div class="tw-dh">${label(d, i)}<span class="spacer"></span><button class="ib sm tw-add" data-a="tm-add:${d}" title="Add time on ${fmtShort(d)}">${ic("plus", 13)}</button><span class="tw-dur">${tmDur(per[i])}</span></div>${d === ghost ? tmLiveRow(noT) : ""}${es.map(e => tmEntryRow(e, noT)).join("")}</section>`; }).join("");
+    return `<div class="tw${noT ? " no-t" : ""}">${head}${days}${groups || `<div class="tw-empty">${ic("timer", 16, "var(--text-tertiary)")}<span>Nothing tracked ${S.tmWeek ? "in this week" : "this week yet"}.</span><button class="btn sm" data-a="tm-add:">Add time</button></div>`}</div>`;
   }
   const TM_RANGES = [["week", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["30", "Last 30 days"]];
   function tmReportData() {
@@ -1357,28 +1548,25 @@
   }
   function tmExport() {
     const { from, to, list } = tmReportData(), cell = v => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
-    const rows = [["Date", "Start", "Minutes", "Hours", "Activity", "Folder", "ToDo", "Tags"], ...list.map(e => [e.date, e.start != null ? minToInput(e.start) : "", e.min, (e.min / 60).toFixed(2), tmWhat(e), folderName(logFolder(e)), e.todo ? (todo(e.todo) || {}).text : "", (e.tags || []).join(" ")])];
+    const rows = [["Date", "Start", "Minutes", "Hours", "Activity", "Folder", "ToDo", "Tags"], ...list.map(e => [e.date, e.start != null ? minToInput(e.start) : "", Math.round(e.min * 100) / 100, (e.min / 60).toFixed(2), tmWhat(e), folderName(logFolder(e)), e.todo ? (todo(e.todo) || {}).text : "", (e.tags || []).join(" ")])];
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["﻿" + rows.map(r => r.map(cell).join(",")).join("\r\n")], { type: "text/csv" })); a.download = `time-${from}-to-${to}.csv`; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000); toast(list.length + (list.length === 1 ? " entry" : " entries") + " exported");
   }
   function viewTime() {
-    const T = D.timer, f = folder(T.folder), td = todo(T.todo), week = tmSum(tmIn(thisMonday, addIso(thisMonday, 6))), goal = D.timeGoal, tab = ["entries", "week", "reports"].includes(S.tmTab) ? S.tmTab : "entries";
-    const bar = `<div class="ibx-card tm-bar${T.running ? " on" : ""}"><input id="tm-q" class="tm-q" placeholder="What are you working on? Add #tags" value="${esc(T.note)}" autocomplete="off" aria-label="What are you working on?">
+    const T = D.timer, f = folder(T.folder), td = todo(T.todo), tab = S.tmTab === "reports" ? "reports" : "sessions";
+    const bar = `<div class="ibx-card tm-bar${T.running ? " on" : ""}"><input id="tm-q" class="tm-q" placeholder="${T.running && T.entry && !T.note ? esc(tmWhat(D.timeLog.find(x => x.id === T.entry) || {})) : "What are you working on? Add #tags"}" value="${esc(T.note)}" autocomplete="off" aria-label="What are you working on?">
       <span class="chip${f ? "" : " is-empty"}" data-a="tm-t-folder" title="Folder">${f ? folderIcon(f, 13) : ic("folder-plus", 13)}${f ? esc(f.name) : "Folder"}</span>
       <span class="chip tm-td${td ? "" : " is-empty"}" data-a="tm-t-todo" title="ToDo">${ic("circle", 13)}<span>${td ? esc(td.text) : "ToDo"}</span></span>
-      <span class="chip${T.pomo ? "" : " is-empty"}" data-a="tm-pomo" title="Pomodoro: the timer counts down ${POMO_MIN} minutes, then saves itself" aria-pressed="${T.pomo}">${ic("hourglass", 13)}${POMO_MIN} min</span>
-      <span class="mono tm-clock" ${T.running ? "data-tm-clock" : ""}>${T.running ? tmClock() : T.pomo ? POMO_MIN + ":00" : "00:00:00"}</span>
+      <span class="chip${T.pomo ? "" : " is-empty"}" data-a="tm-pomo" title="${T.pomo ? `Counts down ${tmDur(tmPomo())}, then saves itself` : "Count down instead of up"}" aria-haspopup="menu">${ic("hourglass", 13)}${tmDur(tmPomo())}</span>
+      <span class="mono tm-clock" ${T.running ? "data-tm-clock" : ""}>${T.running ? tmClock() : fmtClock(T.pomo ? tmPomo() * 6e4 : 0)}</span>
       <button class="tm-go${T.running ? " stop" : ""}" data-a="timer" title="${T.running ? "Stop and save" : "Start"}" aria-label="${T.running ? "Stop and save" : "Start"}">${ic(T.running ? "square" : "play", 15)}</button></div>`;
-    const pct = goal ? Math.min(100, week / goal * 100) : 0;
-    const tiles = `<div class="stats tm-stats">${stat(tmDur(tmSum(tmIn(TODAY_ISO, TODAY_ISO))), "Today", "sun")}${stat(tmDur(week), "This week", "calendar-range")}
-      <div class="stat tm-goal" data-a="tm-goal" title="Set a weekly goal"><div style="display:flex;justify-content:space-between;align-items:center"><span class="v">${goal ? Math.round(week / goal * 100) + "%" : "–"}</span>${ic("target", 16, "var(--text-tertiary)")}</div><div class="k">${goal ? `of ${tmDur(goal)} a week` : "Set a weekly goal"}</div>${goal ? `<div class="bar"><span style="width:${pct}%"></span></div>` : ""}</div></div>`;
-    const body = tab === "week" ? tmWeekGrid() : tab === "reports" ? tmReports() : tmEntries();
-    return header("Time tracking" + ` <span class="crumb-sep">›</span> ${{ entries: "Entries", week: "Week", reports: "Reports" }[tab]}`, { lead: ic("timer", 16, "var(--text-secondary)"), actions: `<button class="btn sm" data-a="tm-add:">${ic("plus", 13)}Add time</button>` }) +
-      `<div class="scroll"><div class="tm">${bar}${tab === "reports" ? "" : tiles}${body}</div></div>`;
+    const body = tab === "reports" ? tmReports() : tmSessions();
+    return header("Time tracking" + ` <span class="crumb-sep">›</span> ${tab === "reports" ? "Reports" : "Sessions"}`, { lead: ic("timer", 16, "var(--text-secondary)"), actions: `<button class="btn sm" data-a="tm-add:">${ic("plus", 13)}Add time</button>` }) +
+      `<div class="scroll"><div class="tm${tab === "reports" ? "" : " tm-slim"}">${bar}${body}</div></div>`;
   }
   /* ---------- Boards: pages with columns of cards; a card is a goal, ToDo, event, deck, note, canvas or file, or plain text ---------- */
   const board = id => D.boards.find(b => b.id === id);
-  const BOARD_REF = ["goal", "todo", "event", "deck", "note", "canvas", "file"];
+  const BOARD_REF = ["goal", "todo", "event", "deck", "note", "sticky", "canvas", "file"];
   const cardItem = k => BOARD_REF.includes(k.t) ? find(k.t, k.ref) : null;
   // a card whose element is gone (in the trash, in another space, its module off) is not shown; it comes back with the element
   const cardLive = k => k.t === "text" || !!cardItem(k);
@@ -1414,7 +1602,6 @@
           <span class="ibx-s">${n} ${n === 1 ? "card" : "cards"}</span></button>`; };
       return header("Boards", { lead, actions: `<button class="btn sm primary" data-a="board-add">${ic("plus", 13)}New board</button>` }) + `<div class="scroll"><div class="coll">
         <div class="coll-head"><span class="coll-icon">${ic("square-kanban", 24)}</span><h1>Boards</h1></div>
-        <p class="coll-desc">A board is a page with columns. Track goals on it, or ToDos, events, decks and notes, or plain text cards, and move them from column to column.</p>
         ${D.boards.length ? `<div class="bd-tiles">${D.boards.map(tile).join("")}</div>` : emptyState("square-kanban", "No boards yet", "Make one for your goals, a project, a reading list – anything you want to keep track of.", `<button class="btn primary" data-a="board-add">New board</button>`)}
       </div></div>`;
     }
@@ -1434,7 +1621,7 @@
     openMenu(el, [{ head: "New on this board" },
       { icon: "circle", label: "ToDo", run: mk("todo") }, { icon: "goal", label: "Goal", run: mk("goal") }, { icon: "calendar", label: "Event", run: mk("event") },
       ...(modOn(b.space, "learn") ? [{ icon: "gallery-vertical-end", label: "Deck", run: mk("deck") }] : []),
-      { icon: "file-text", label: "Note", run: mk("note") },
+      { icon: "file-text", label: "Note", run: mk("note") }, { icon: "sticky-note", label: "Sticky", run: mk("sticky") },
       { icon: "type", label: "Text card", run: () => { const k = { id: uid("bk"), col: cid, t: "text", text: "" }; b.cards.push(k); S.bEdit = k.id; render(); bkFocus(); } },
       "-", { icon: "list-plus", label: "Add something that exists…", run: () => boardAddExisting(b, cid) }]);
   }
@@ -1508,7 +1695,7 @@
       // "Add" and each lane's "+" create only the existing kinds (ToDo, event, goal) or put a deck on a timeline
       const order = [], walk = pid => kids(pid).forEach(f => { order.push(f.id); walk(f.id); }); walk(null);
       const chart = tlChart(order.concat(null), f => !!(f && (f.project || S.tlEmpty)));
-      return header("Roadmap", { lead: ic("chart-gantt", 16, "var(--text-secondary)"), actions: `<button class="btn sm" data-a="tl-add-any">${ic("plus", 13)}Add</button>` }) + tlToolbar(true) +
+      return header("Timeline", { lead: ic("chart-gantt", 16, "var(--text-secondary)"), actions: `<button class="btn sm" data-a="tl-add-any">${ic("plus", 13)}Add</button>` }) + tlToolbar(true) +
         (chart ? `<div class="scroll tlv-scroll" data-keepx="all">${chart}</div>`
           : emptyState("chart-gantt", "Nothing dated yet", "Every folder is a timeline of its ToDos with a due date, events, goals with a target date, flashcard reviews and logged time. Add one here or date something elsewhere.",
             `${D.folders.length ? `<button class="btn" data-a="tl-empty">Show empty folders</button>` : ""}<button class="btn primary" data-a="tl-add-any">Add something</button>`));
@@ -1532,7 +1719,7 @@
         `<div class="scroll"><div class="set">${tr ? `<div class="trash-banner">${ic("trash-2", 15)}This file is in the trash. Restore it to use it again.</div>` : ""}<div class="file-preview">${ic(f.icon, 56, "var(--text-tertiary)")}<span>${esc(f.name)}</span></div>
           <div class="box">${row("Owner", `<span style="display:inline-flex;gap:6px;align-items:center">${av(f.owner, 18)}${esc(f.owner)}</span>`)}${row("Folder", path.length ? path.map(p => esc(p.name)).join(" / ") : "–")}${row("Modified", ago(f.modified))}${row("Size", f.size)}${row("Sharing", f.shared ? "Shared with workspace" : "Only you")}</div></div></div>`;
     }
-    if (!parts[1] || parts[1] === "folders") return viewAllFolders();
+    if (!parts[1] || parts[1] === "folders" || parts[1] === "all") return viewFinder(null);
     const page = parts[1];
     if (page === "folder") return viewFolder(parts[2]);
     if (page === "trash") return viewTrash();
@@ -1557,27 +1744,6 @@
   const toBytes = s => { const [n, u] = s.split(" "); return +n * ({ KB: 1e3, MB: 1e6, GB: 1e9 }[u] || 1); };
   const fmtBytes = b => b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1).replace(/\.0$/, "") + " MB" : Math.round(b / 1e3) + " KB";
   const ageMin = a => a === "now" ? 0 : parseFloat(a) * ({ m: 1, h: 60, d: 1440, w: 10080 }[a.slice(-1)] || 1);
-  // My Drive: the top of the global folder tree, with what each folder holds (plan and content counted apart)
-  function viewAllFolders() {
-    const rows = kids(null).map(f => {
-      const files = deepItems(f.id, ["file"]).map(i => i.x);
-      return `<div class="coll-row c5" data-a="openfolder:${f.id}" data-drag="folder:${f.id}" data-drop="${f.id}" draggable="true">
-        <span class="coll-name">${folderIcon(f)}<span>${esc(f.name)}</span>${kbState(f).on ? ic("library-big", 12, "var(--text-tertiary)") : ""}</span>
-        <span class="mono">${deepItems(f.id, famTypes("plan")).length}</span><span class="mono">${deepItems(f.id, famTypes("content")).length}</span>
-        <span style="color:var(--text-secondary)">${files.length ? fmtBytes(files.reduce((s, x) => s + toBytes(x.size), 0)) : "–"}</span>
-        <button class="ib sm" data-a="fmenu:${f.id}" title="More">${ic("ellipsis", 14)}</button></div>`;
-    }).join("");
-    const loose = allItems().filter(i => !folder(i.x.folder));
-    return header("All folders", { lead: ic("folders", 16, "var(--text-secondary)"), actions: `<button class="ib" data-a="palette" title="Search  ${MOD}+S">${ic("search")}</button>` }) +
-      `<div class="scroll"><div class="coll">
-        <div class="coll-head"><span class="coll-icon">${ic("folders", 24)}</span><h1>All folders</h1><span class="spacer"></span>
-          <button class="btn" data-a="upload">${ic("upload", 14)}Upload</button><button class="btn primary" data-a="newfolder">New folder</button></div>
-        <p class="coll-desc">${D.folders.length} folders · ${allItems().length} elements · ${fmtBytes(liveFiles().reduce((s, x) => s + toBytes(x.size), 0))} of files in total.</p>
-        ${kids(null).length ? `<div class="coll-table"><div class="coll-row c5 head"><span>Folder name</span><span>Plan</span><span>Content</span><span>Files</span><span></span></div>${rows}</div>`
-          : emptyState("folders", "No folders yet", "Folders keep everything that belongs together — ToDos, notes, decks and files.", `<button class="btn primary" data-a="newfolder">New folder</button>`)}
-        ${loose.length ? `<div class="due-head fd-head"><h2>Not in a folder</h2><span class="label-mono">${loose.length}</span></div><div class="coll-table fd-area">${itemGroups(loose)}</div>` : ""}
-      </div></div>`;
-  }
   // knowledge base: home table of collections, or one collection's files
   function viewKnowledge(id) {
     const kbIcon = `<span class="coll-icon">${ic("library-big", 24)}</span>`;
@@ -1673,9 +1839,11 @@
   const HOUR = 48; // px per hour in the day / week grid
   // older saves may miss the calendar or newer preferences; the holiday calendar is always there (its events are computed)
   D.events = D.events || []; D.calendars = D.calendars && D.calendars.length ? D.calendars : [{ id: "cal-me", name: D.me, color: "blue" }];
-  D.calPrefs = Object.assign({ weekStart: 1, weekends: true, weekNums: false, h12: false, duration: 60, dimPast: true, declined: true, doneTasks: true, tasksHidden: false, workStart: 480, workEnd: 1080, reminder: 10 }, D.calPrefs);
+  D.calPrefs = Object.assign({ weekStart: 1, weekends: true, weekNums: false, h12: false, duration: 60, dimPast: true, declined: true, doneTasks: true, tasksHidden: false, hideFolders: [], loose: true, workStart: 480, workEnd: 1080, reminder: 10 }, D.calPrefs);
   if (!D.calendars.some(c => c.id === "cal-hol")) D.calendars.push({ id: "cal-hol", name: "Holidays in Germany", color: "red", readonly: true, other: true });
   const CP = () => D.calPrefs;
+  // the calendars and the ToDos switch left the calendar's side (folders took their place): nothing stays hidden that could not be shown again
+  D.calendars.forEach(c => { delete c.hidden; }); D.calPrefs.tasksHidden = false;
   const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const fromIso = s => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
   const addD = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
@@ -1690,7 +1858,7 @@
   // time log: { id, date, min, start? (minutes after midnight), folder?, todo?, deck?, note?, tags? } — the folder comes from the ToDo or deck unless it is set
   D.timeLog = D.timeLog || [];
   // the running timer survives a reload; #words in its note become tags when it stops
-  D.timer = Object.assign({ running: false, start: 0, note: "", folder: null, todo: null, pomo: false }, D.timer);
+  D.timer = Object.assign({ running: false, start: 0, note: "", folder: null, todo: null, deck: null, entry: null, pomo: false, pomoMin: 25 }, D.timer); // entry: the session it continues
   D.timeGoal = D.timeGoal || 0; // minutes per week, 0 = no goal
   const tmIn = (from, to) => D.timeLog.filter(e => e.date >= from && e.date <= to);
   const tmSum = list => list.reduce((s, e) => s + e.min, 0);
@@ -1708,7 +1876,7 @@
     D.timeLog.forEach(e => { if (logFolder(e) === fid) add(e.date, e.min); });
     return out;
   }
-  const fmtMin = m => m < 60 ? m + " min" : fmtH(m / 60) + "h";
+  const fmtMin = m => m < 1 ? Math.round(m * 60) + " s" : m < 59.5 ? Math.round(m) + " min" : fmtH(m / 60) + "h";
   // older saves kept this week's hours in a time sheet: they move into the log; study minutes hold one week and start empty in a new one
   const thisMonday = iso(addD(TODAY, -TODAY_IDX));
   (D.timeEntries || []).forEach(e => e.hours.forEach((h, i) => { if (h) D.timeLog.push({ id: uid("tm"), date: addIso(D.timeWeek || thisMonday, i), min: Math.round(h * 60), todo: e.todo }); }));
@@ -1784,16 +1952,19 @@
     return out;
   }
   // visible occurrences in [from, to], sorted: bars first, then by start time
-  function calOccs(from, to) {
+  // the calendar shows a folder's things unless it (or a folder above it) is switched off on the side; things without a folder follow their own switch
+  const calShows = fid => { const f = fid && folder(fid); return f ? !fpath(fid).some(x => CP().hideFolders.includes(x.id)) : CP().loose; };
+  // all: every event, also of folders switched off (for clashes, free slots and reminders)
+  function calOccs(from, to, all) {
     const P = CP(), out = [];
     eventsFor(from, to).forEach(ev => {
-      const c = calOf(ev.cal); if (!c || c.hidden || (ev.rsvp === "no" && !P.declined)) return;
+      const c = calOf(ev.cal); if (!c || c.hidden || (ev.rsvp === "no" && !P.declined) || (!all && !calShows(ev.folder))) return;
       const span = ev.endDate ? isoDiff(ev.date, ev.endDate) : 0;
       occurs(ev, from, to).forEach(date => out.push({ ev, date, end: addIso(date, span), key: ev.id + "@" + date }));
     });
     return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || (isBar(b) - isBar(a)) || ((a.ev.start || 0) - (b.ev.start || 0)));
   }
-  const calTasks = (from, to) => CP().tasksHidden ? [] : D.todos.filter(t => t.due && (CP().doneTasks || !t.done) && !planned(t)).map(t => ({ t, date: dueIso(t) })).filter(x => x.date >= from && x.date <= to);
+  const calTasks = (from, to) => CP().tasksHidden ? [] : D.todos.filter(t => t.due && (CP().doneTasks || !t.done) && !planned(t) && calShows(t.folder)).map(t => ({ t, date: dueIso(t) })).filter(x => x.date >= from && x.date <= to);
   function occFind(key) {
     const [id, date] = key.split("@"), ev = id.startsWith("hol-") ? holidays(+id.slice(4, 8)).find(h => h.id === id) : D.events.find(e => e.id === id);
     return ev ? { ev, date, end: addIso(date, ev.endDate ? isoDiff(ev.date, ev.endDate) : 0), key } : null;
@@ -1817,7 +1988,7 @@
   }
   // timed events of mine that overlap the draft (shown in the editor); guests are busy if they are on such an event
   const overlaps = (d, pred = () => true) => d.allDay || (d.endDate && d.endDate !== d.date) ? []
-    : calOccs(d.date, d.date).filter(o => o.ev.id !== d.id && !isBar(o) && o.ev.start < d.end && o.ev.end > d.start && o.ev.rsvp !== "no" && o.ev.busy !== "free" && pred(o));
+    : calOccs(d.date, d.date, true).filter(o => o.ev.id !== d.id && !isBar(o) && o.ev.start < d.end && o.ev.end > d.start && o.ev.rsvp !== "no" && o.ev.busy !== "free" && pred(o));
 
   /* the days shown as columns, the header label and paging */
   function calCols() {
@@ -1952,17 +2123,17 @@
   }
   // ToDos to plan: open ToDos without a time block; drag one into the calendar to give it one
   const planned = t => D.events.some(e => e.todo === t.id);
-  const fmtDur = m => m < 60 ? m + "m" : fmtH(m / 60) + "h";
+  const fmtDur = m => m < 1 ? Math.round(m * 60) + "s" : m < 59.5 ? Math.round(m) + "m" : fmtH(m / 60) + "h";
   const DUR_OPTS = [15, 30, 45, 60, 90, 120, 180, 240];
   function calTodoList() {
-    const open = store.get("calTodos", true), list = D.todos.filter(t => !t.done && !planned(t));
+    const open = store.get("calTodos", true), list = D.todos.filter(t => !t.done && !planned(t) && calShows(t.folder));
     const row = t => `<div class="cal-todo" data-sched="${t.id}" data-a="cal-tdmenu:${t.id}" title="Drag into the calendar · click to set the duration">${ic("circle", 13, "var(--text-tertiary)")}<span class="lbl">${esc(t.text)}</span>${t.dur ? `<span class="mono">${fmtDur(t.dur)}</span>` : ""}</div>`;
     return `<div class="cal-sec"><button class="cal-sec-h label-mono cal-fold${open ? " open" : ""}" data-a="cal-todos-fold" aria-expanded="${open}"><span>ToDos to plan${list.length ? " · " + list.length : ""}</span>${ic("chevron-down", 13)}</button>
       ${open ? list.map(row).join("") || `<div class="cal-tdempty">Every open ToDo has a time in the calendar.</div>` : ""}</div>`;
   }
   // first free slot of that length on a day, from the start of the working day
   function firstFree(date, dur) {
-    const busy = calOccs(date, date).filter(o => !isBar(o) && o.ev.rsvp !== "no" && o.ev.busy !== "free");
+    const busy = calOccs(date, date, true).filter(o => !isBar(o) && o.ev.rsvp !== "no" && o.ev.busy !== "free");
     for (let s = CP().workStart; s + dur <= 1440; s += 15) if (!busy.some(o => o.ev.start < s + dur && o.ev.end > s)) return s;
     return CP().workStart;
   }
@@ -1990,23 +2161,24 @@
   function calSide() {
     const m = fromIso(S.cal.mini || S.cal.date); m.setDate(1);
     const sel = new Set(["day", "week", "4day"].includes(S.cal.view) ? calCols().map(iso) : [S.cal.date]);
-    const row = c => `<div class="cal-crow"><button class="cal-ck${c.hidden ? "" : " on"}" data-a="cal-vis:${c.id}" style="--c:${calCol(c)}" role="checkbox" aria-checked="${!c.hidden}" title="${c.hidden ? "Show" : "Hide"}">${ic("check", 11)}</button><span class="lbl" data-a="cal-vis:${c.id}">${esc(c.name)}</span><button class="ib sm" data-a="cal-cmenu:${c.id}" title="Options for ${esc(c.name)}">${ic("ellipsis", 14)}</button></div>`;
+    const P = CP(), hid = new Set(P.hideFolders), roots = kids(null);
+    const frow = f => { const on = !hid.has(f.id), col = FOLDER_COLORS[f.color || ""] || "var(--text-secondary)";
+      return `<div class="cal-crow"><button class="cal-ck${on ? " on" : ""}" data-a="cal-fvis:${f.id}" style="--c:${col}" role="checkbox" aria-checked="${on}" title="${on ? "Hide" : "Show"} ${esc(f.name)}">${ic("check", 11)}</button><span class="lbl" data-a="cal-fvis:${f.id}">${esc(f.name)}</span><button class="ib sm" data-a="cal-fonly:${f.id}" title="Show only ${esc(f.name)}">${ic("eye", 14)}</button></div>`; };
     return `<aside class="cal-side">
       <button class="btn cal-create" data-a="cal-create">${ic("plus", 16)}Create${ic("chevron-down", 13, "var(--text-tertiary)")}</button>
       <div class="cal-mini"><div class="cal-mini-h"><span>${MONTHS_LONG[m.getMonth()]} ${m.getFullYear()}</span><button class="ib sm" data-a="cal-mini:-1" title="Previous month">${ic("chevron-left", 14)}</button><button class="ib sm" data-a="cal-mini:1" title="Next month">${ic("chevron-right", 14)}</button></div>${miniGrid(m, { sel })}</div>
-      <div class="cal-sec"><div class="cal-sec-h label-mono">My calendars<button class="ib sm" data-a="cal-add" title="Create new calendar">${ic("plus", 14)}</button></div>
-        ${D.calendars.filter(c => !c.other).map(row).join("")}
-        <div class="cal-crow"><button class="cal-ck${CP().tasksHidden ? "" : " on"}" data-a="cal-tasks" style="--c:var(--text-secondary)" role="checkbox" aria-checked="${!CP().tasksHidden}">${ic("check", 11)}</button><span class="lbl" data-a="cal-tasks">ToDos</span></div></div>
-      <div class="cal-sec"><div class="cal-sec-h label-mono">Other calendars</div>${D.calendars.filter(c => c.other).map(row).join("")}</div>
-      ${calInsights()}
+      <div class="cal-sec"><div class="cal-sec-h label-mono">My folders</div>
+        ${roots.map(frow).join("") || `<div class="cal-tdempty">No folders in this space yet.</div>`}
+        <div class="cal-crow cal-loose"><span class="lbl" data-a="cal-loose">No folder</span><button class="switch sm${P.loose ? " on" : ""}" data-a="cal-loose" role="switch" aria-checked="${P.loose}" aria-label="Show things with no folder"></button></div></div>
       ${calTodoList()}
+      ${calInsights()}
     </aside>`;
   }
   function viewCalendar() {
     const v = S.cal.view, q = S.cal.q.trim();
     const main = q ? calScheduleView(q) : v === "month" ? calMonthView() : v === "year" ? calYearView() : v === "schedule" ? calScheduleView("") : calWeekView();
     return header("Calendar", { lead: ic("calendar", 16, "var(--text-secondary)"),
-      mid: `<button class="ib cal-side-btn${S.cal.side ? " on" : ""}" data-a="cal-side" title="Mini calendar and calendars">${ic("calendar-days")}</button><button class="btn sm cal-today" data-a="cal-today" title="Today  T">Today</button><button class="ib" data-a="cal-step:-1" title="Previous  K">${ic("chevron-left")}</button><button class="ib" data-a="cal-step:1" title="Next  J">${ic("chevron-right")}</button><span class="cal-range">${calLabel()}</span>`,
+      mid: `<button class="ib cal-side-btn${S.cal.side ? " on" : ""}" data-a="cal-side" title="Mini calendar and folders">${ic("calendar-days")}</button><button class="btn sm cal-today" data-a="cal-today" title="Today  T">Today</button><button class="ib" data-a="cal-step:-1" title="Previous  K">${ic("chevron-left")}</button><button class="ib" data-a="cal-step:1" title="Next  J">${ic("chevron-right")}</button><span class="cal-range">${calLabel()}</span>`,
       actions: `<label class="cal-search">${ic("search", 14)}<input id="cal-q" placeholder="Search events" value="${esc(S.cal.q)}" autocomplete="off">${S.cal.q ? `<button class="ib sm" data-a="cal-q-clear" title="Clear search">${ic("x", 13)}</button>` : ""}</label>
         <button class="btn sm" data-a="cal-viewmenu">${CAL_VIEWS.find(x => x[0] === v)[1]}${ic("chevron-down", 13, "var(--text-tertiary)")}</button>
         <button class="ib" data-a="cal-settings" title="Calendar settings">${ic("settings")}</button>
@@ -2412,7 +2584,7 @@
   /* reminders: a notification lands in the inbox when an event of today is about to start */
   function calReminderTick() {
     const now = nowMin(), fired = D.calFired = D.calFired || []; let hit = false;
-    calOccs(TODAY_ISO, TODAY_ISO).forEach(o => {
+    calOccs(TODAY_ISO, TODAY_ISO, true).forEach(o => {
       const ev = o.ev; if (ev.allDay || o.date !== TODAY_ISO || ev.rsvp === "no") return;
       (ev.reminders || []).forEach(r => {
         const k = o.key + "|" + r; if (fired.includes(k) || now < ev.start - r || now >= ev.start + 1) return;
@@ -2584,6 +2756,13 @@
     "cal-create": (v, el) => openMenu(el, [{ icon: "calendar-plus", label: "Event", kbd: ["C"], run: () => openCreate({ t: "event", date: S.cal.date, folder: S.cal.folder || null }) }, { icon: "headphones", label: "Focus time", run: () => openNew("focus") }, { icon: "circle", label: "Task (ToDo)", run: () => openNew("task") }]),
     "cal-vis": (v) => { const c = calOf(v); c.hidden = !c.hidden; render(); },
     "cal-tasks": () => { CP().tasksHidden = !CP().tasksHidden; render(); },
+    "cal-fvis": v => { const h = CP().hideFolders, i = h.indexOf(v); if (i < 0) h.push(v); else h.splice(i, 1); render(); },
+    // Show only: that folder alone (nothing without a folder); again on the only one shows everything
+    "cal-fonly": v => { const P = CP(), others = scoped(() => kids(null).map(f => f.id)).filter(id => id !== v);
+      const only = !P.loose && !P.hideFolders.includes(v) && others.every(id => P.hideFolders.includes(id));
+      if (only) { P.hideFolders = []; P.loose = true; } else { P.hideFolders = P.hideFolders.filter(id => id !== v && !others.includes(id)).concat(others); P.loose = false; }
+      render(); },
+    "cal-loose": () => { CP().loose = !CP().loose; render(); },
     "cal-add": () => openCalDialog(null),
     "cal-cmenu": (v, el) => { const c = calOf(v), own = D.calendars.filter(x => !x.other);
       openMenu(el, [
@@ -2657,7 +2836,7 @@
     const scrollEl = root.querySelector(".content .scroll"), keep = scrollEl ? scrollEl.scrollTop : 0, sameRoute = root.dataset.route === S.route;
     const oldSb = root.querySelector(".sidebar"), sbKeep = oldSb && oldSb.dataset.prod === prod ? oldSb.scrollTop : 0;
     const folds = {}; root.querySelectorAll("[data-fold]").forEach(el => folds[el.dataset.fold] = el.classList.contains("open") || el.classList.contains("closed"));
-    root.innerHTML = scoped(() => `<div class="app${start ? " no-rail" : ""}${S.asst.open ? " with-asst" : ""}">${topbar(start)}${start ? "" : rail(prod)}<div class="frame">${start ? "" : `<aside class="sidebar${S.collapsed ? " collapsed" : ""}" data-prod="${prod}">${prod === "settings" ? sidebarSettings() : sidebarArea(prod)}</aside>`}<main class="content">${view(parts)}</main>${panelHtml()}</div>${S.asst.open ? assistant() : ""}</div>`);
+    root.innerHTML = scoped(() => `<div class="app${start ? " no-rail" : ""}${S.asst.open ? " with-asst" : ""}">${topbar(start)}${start ? "" : rail(prod)}<div class="frame">${start ? "" : `<aside class="sidebar${S.collapsed ? " collapsed" + (sbPeek ? " peek is-held" : "") : ""}" data-prod="${prod}">${prod === "settings" ? sidebarSettings() : sidebarArea(prod)}</aside>${S.collapsed ? "" : `<div class="sb-resize" title="Drag to resize · double-click for the default width" aria-hidden="true"></div>`}`}<main class="content">${view(parts)}</main>${panelHtml()}</div>${S.asst.open ? assistant() : ""}</div>`);
     root.dataset.route = S.route;
     root.querySelectorAll("[data-fold]").forEach(el => {
       const cls = el.classList.contains("tree") ? "open" : "closed", now = el.classList.contains(cls), was = folds[el.dataset.fold];
@@ -2667,7 +2846,8 @@
     });
     if (sbKeep) root.querySelector(".sidebar").scrollTop = sbKeep;
     if (sameRoute) { const s = root.querySelector(".content .scroll"); if (s) s.scrollTop = keep; }
-    calAfterRender(); tlAfterRender();
+    calAfterRender(); tlAfterRender(); ibxAfterRender();
+    const stk = !sameRoute && root.querySelector(".sticky-card.sel"); if (stk) stk.scrollIntoView({ block: "nearest" });
     const log = document.getElementById("chatlog"); if (log) log.scrollTop = log.scrollHeight;
     const alog = document.getElementById("asstlog"); if (alog) alog.scrollTop = alog.scrollHeight;
     store.set("route", S.route); store.set("theme", S.theme); store.set("prod", S.curProd); store.set("openFolders", [...S.openFolders]);
@@ -2678,9 +2858,9 @@
     if (!route) return;
     if (/^plan\/(horizons|goals)/.test(route)) route = "plan/boards"; // Horizons became Goals, Goals became Boards, and stickies are notes now
     if (route === "settings/spaces") route = "settings/space/" + (S.space || lastSpaceId()); // each space has its own settings page now
-    if (route === "plan/time") route = "plan/time/" + (["entries", "week", "reports"].includes(S.tmTab) ? S.tmTab : "entries"); // Time tracking opens on its last tab
+    if (/^plan\/time\/(entries|week)$/.test(route)) route = "plan/time/sessions"; // Entries and Week became one page
+    if (route === "plan/time") route = "plan/time/" + (S.tmTab === "reports" ? "reports" : "sessions"); // Time tracking opens on its last tab
     if (route.startsWith("plan/time/")) { S.tmTab = route.split("/")[2]; store.set("tmTab", S.tmTab); }
-    if (route.startsWith("work/stickies")) route = "work/notes";
     if (route === "plan/analytics") route = "start"; // Analytics became the weekly review on Start
     const p = route.split("/")[0];
     // the space of the page: Start is above all spaces, a folder or an element opens in its own space, settings and the
@@ -2701,6 +2881,11 @@
     PAGES.filter(x => x.kids).forEach(x => { const id = "x-" + x.k; if (S.openFolders.has(id) && !(route + "/").startsWith(x.r + "/")) { S.openFolders.delete(id); closed = true; } });
     if (closed) store.set("openFolders", [...S.openFolders]);
     if (route === "pin/calendar" && S.route !== route) S.cal.scroll = true;
+    if (route !== S.route) { // Files: back and forward, and coming back out of a folder selects it
+      if (fxRoute(S.route) && fxRoute(route)) { if (!S.fnav) { S.fback = S.fback.concat(S.route).slice(-50); S.ffwd = []; } S.fsel = S.route.startsWith("folder/") ? "folder:" + S.route.split("/")[1] : null; }
+      else S.fsel = null;
+      S.frename = null;
+    }
     if (route !== S.route) S.panel = null;
     S.route = route; closeMenu(); closeCalPop(true); render();
     if (route === "ai/new") setTimeout(() => { const p = document.getElementById("prompt"); p && p.focus(); });
@@ -2708,6 +2893,46 @@
 
   /* ---------- menus ---------- */
   let menuEl = null, menuItems = [];
+  /* ---------- the pinned sidebar's width: drag its edge, double-click it for the default ---------- */
+  const SB_MIN = 180, SB_MAX = 420, sbWidth = w => { if (w) document.documentElement.style.setProperty("--w-sidebar", w + "px"); else document.documentElement.style.removeProperty("--w-sidebar"); };
+  sbWidth(store.get("sbW", 0));
+  document.addEventListener("pointerdown", e => {
+    const h = e.button === 0 && e.target.closest && e.target.closest(".sb-resize"), sb = h && document.querySelector(".sidebar"); if (!sb) return;
+    e.preventDefault(); try { h.setPointerCapture(e.pointerId); } catch (_) { /* the document still hears the moves */ } document.body.classList.add("is-sb-resizing");
+    const left = sb.getBoundingClientRect().left; let w = 0;
+    const move = ev => { w = Math.round(Math.min(SB_MAX, Math.max(SB_MIN, ev.clientX - left))); sbWidth(w); };
+    const up = () => { document.removeEventListener("pointermove", move); document.removeEventListener("pointerup", up); document.removeEventListener("pointercancel", up); void sb.offsetWidth; /* the last width is drawn before the slide comes back */ document.body.classList.remove("is-sb-resizing"); if (w) store.set("sbW", w); };
+    document.addEventListener("pointermove", move); document.addEventListener("pointerup", up); document.addEventListener("pointercancel", up);
+  });
+  document.addEventListener("dblclick", e => { if (e.target.closest && e.target.closest(".sb-resize")) { sbWidth(0); store.set("sbW", 0); } });
+  /* ---------- a collapsed sidebar peeks out from the rail ---------- */
+  // on the rail it comes out after a short pause (a pointer just passing by does not open it); it stays while the pointer is on the rail,
+  // the sidebar, or a menu or dialog opened from it, and slides away a moment after the pointer reaches the page
+  let sbPeek = false, sbPeekT = 0;
+  const SB_IN = 70, SB_OUT = 60, sbMouse = e => e.pointerType === "mouse" || e.pointerType === "pen"; // a mouse, not a finger
+  function sbPeekShow() {
+    clearTimeout(sbPeekT); if (sbPeek || !S.collapsed) return;
+    sbPeekT = setTimeout(() => { const el = document.querySelector(".sidebar"); if (!el || !S.collapsed) return; sbPeek = true; el.style.transition = ""; el.classList.remove("peek-out", "is-held"); el.classList.add("peek"); }, SB_IN);
+  }
+  function sbPeekHide(wait = SB_OUT) {
+    clearTimeout(sbPeekT); if (!sbPeek) return;
+    sbPeekT = setTimeout(() => {
+      if (menuEl || layer) return; // still choosing something from it
+      const el = document.querySelector(".sidebar"); sbPeek = false; if (!el) return;
+      el.classList.remove("is-held"); el.classList.add("peek-out");
+      // back to plain collapsed without the width sliding (it only floated over the page)
+      setTimeout(() => { if (sbPeek) return; el.style.transition = "none"; el.classList.remove("peek", "peek-out"); void el.offsetWidth; el.style.transition = ""; }, 130);
+    }, wait);
+  }
+  {
+    document.addEventListener("pointerover", e => {
+      const t = e.target; if (!sbMouse(e) || !t.closest) return;
+      if (t.closest(".rail")) return sbPeekShow();
+      if (t.closest(".sidebar.peek, .menu, .scrim")) return clearTimeout(sbPeekT);
+      sbPeekHide();
+    });
+    document.addEventListener("pointerout", e => { if (sbMouse(e) && !e.relatedTarget) sbPeekHide(); }); // the pointer left the window
+  }
   function openMenu(anchor, items) {
     closeMenu();
     menuItems = items;
@@ -2742,14 +2967,14 @@
   const plusDays = n => { const d = new Date(TODAY); d.setDate(d.getDate() + n); return fmtDay(d); };
   /* "New": the one way to make something (key C). Space and folder come filled in from where you are; the type is picked with a
      click or Alt + 1 to 8, and each type asks only for what it needs */
-  const NEW_TYPES = [["todo", "circle", "ToDo"], ["event", "calendar", "Event"], ["note", "file-text", "Note"], ["goal", "goal", "Goal"], ["deck", "gallery-vertical-end", "Deck"], ["canvas", "layout-dashboard", "Canvas"], ["file", "upload", "File"], ["folder", "folder", "Folder"]];
+  const NEW_TYPES = [["todo", "circle", "ToDo"], ["event", "calendar", "Event"], ["note", "file-text", "Note"], ["sticky", "sticky-note", "Sticky"], ["goal", "goal", "Goal"], ["deck", "gallery-vertical-end", "Deck"], ["canvas", "layout-dashboard", "Canvas"], ["file", "upload", "File"], ["folder", "folder", "Folder"]];
   const newTypes = sp => NEW_TYPES.filter(([t]) => !TYPE_MOD[t] || modOn(sp, TYPE_MOD[t]));
   const NEW_PH = { todo: "What needs to be done?", event: "Event title", note: "Note title", goal: "What do you want to reach?", deck: "Deck name", canvas: "Canvas name (optional)", folder: "Folder name" };
   // what "New" makes by default on this page
-  const ctxType = () => { const r = S.route; return r.startsWith("work/notes") ? "note" : r.startsWith("work/canvas") ? "canvas" : r === "pin/calendar" ? "event" : r.startsWith("wiki/flashcards") ? "deck" : r.startsWith("files") ? "file" : "todo"; };
+  const ctxType = () => { const r = S.route; return r.startsWith("work/notes") ? "note" : r.startsWith("work/stickies") ? "sticky" : r.startsWith("work/canvas") ? "canvas" : r === "pin/calendar" ? "event" : r.startsWith("wiki/flashcards") ? "deck" : r.startsWith("files") ? "file" : "todo"; };
   function openCreate(preset = {}) {
     const fid = "folder" in preset ? preset.folder || null : ctxFolder(), hour = Math.min(1380, Math.ceil((nowMin() + 1) / 60) * 60);
-    S.draft = Object.assign({ t: ctxType(), name: "", space: S.space || lastSpaceId(), due: null, dur: null, prio: 0, more: false, date: TODAY_ISO, start: minToInput(hour), evdur: CP().duration, body: "", conf: "idea", target: "", cards: "" }, preset, { folder: fid });
+    S.draft = Object.assign({ t: ctxType(), name: "", space: S.space || lastSpaceId(), due: null, dur: null, prio: 0, more: false, date: TODAY_ISO, start: minToInput(hour), evdur: CP().duration, body: "", color: "amber", conf: "idea", target: "", cards: "" }, preset, { folder: fid });
     if (fid && folder(fid)) S.draft.space = folder(fid).space || S.draft.space;
     const need = TYPE_MOD[S.draft.t]; // a type whose module is off here: on Start the first space that has it, else a ToDo
     const onBoard = S.route.match(/^plan\/boards\/([^/]+)/), bd = onBoard && board(onBoard[1]); // "New" on a board page puts it on that board
@@ -2757,7 +2982,7 @@
     if (need && !modOn(S.draft.space, need)) { const alt = !S.space && !fid && D.spaces.find(sp => sp.mods.includes(need)); if (alt) S.draft.space = alt.id; else S.draft.t = "todo"; }
     openLayer(createHtml(), focusCreate);
   }
-  const focusCreate = l => { const i = l.querySelector("#dtitle"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } else { const b = l.querySelector('[data-a="create"]'); b && b.focus(); } };
+  const focusCreate = l => { const i = l.querySelector("#dtitle") || l.querySelector(".nd-sticky"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } else { const b = l.querySelector('[data-a="create"]'); b && b.focus(); } };
   function createCrumb() {
     const d = S.draft, f = folder(d.folder), sp = spaceById(d.space);
     const spc = D.spaces.length > 1 ? (S.space ? `<span class="nd-c">${sp ? spaceTile(sp, 14) + esc(sp.name) : ""}</span>` : `<button class="nd-c pick" data-a="nd-space" title="Space">${sp ? spaceTile(sp, 14) + esc(sp.name) : "Space"}${ic("chevron-down", 12, "var(--text-tertiary)")}</button>`) + `<span class="crumb-sep">›</span>` : "";
@@ -2771,6 +2996,8 @@
     if (d.t === "event") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<div class="nd-chips"><input class="input nd-in" id="nd-date" type="date" value="${d.date}" aria-label="Day"><input class="input nd-in" id="nd-start" type="time" step="300" value="${d.start}" aria-label="Start time">${chip("nd-evdur", "timer", fmtDur(d.evdur), true)}</div><p class="nd-note">Leave the time empty for an all-day event.</p>`;
     if (d.t === "note") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<textarea id="nd-body" class="fd-desc nd-text" rows="4" placeholder="Write something… (optional)">${esc(d.body)}</textarea>`;
     if (d.t === "goal") { const st = goalSt(d); return `<div class="nd-chips">${bchip}${chip("nd-conf", st[2], st[1], d.conf !== "idea", GOAL_C[d.conf])}<label class="nd-lbl nd-sep" for="nd-target">${ic("target", 13)}Target</label><input class="input nd-in" id="nd-target" type="date" value="${d.target}" title="Target date (optional)"></div>`; }
+    if (d.t === "sticky") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<textarea id="nd-body" class="fd-desc nd-text nd-sticky" rows="4" placeholder="Write a sticky…" style="--c:${stkCol(d)[0]};--b:${stkCol(d)[1]}">${esc(d.body)}</textarea>
+      <div class="nd-chips nd-stcs" role="radiogroup" aria-label="Colour">${Object.keys(STICKY_COLORS).map(k => `<button class="nd-stc${(d.color || "amber") === k ? " on" : ""}" data-a="nd-set:color|${k}" title="${k[0].toUpperCase() + k.slice(1)}" role="radio" aria-checked="${(d.color || "amber") === k}" style="--b:${STICKY_COLORS[k][1]}"></button>`).join("")}</div>`;
     if (d.t === "deck") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<textarea id="nd-cards" class="fd-desc nd-text" rows="5" placeholder="One card per line: question | answer">${esc(d.cards)}</textarea>`;
     if (d.t === "canvas") return `<p class="nd-note">A free-form board for cards. It opens right after.</p>`;
     if (d.t === "file") return `<p class="nd-note">Pick one or more files from your computer${d.folder ? " for " + esc(folderName(d.folder)) : ""}.</p>`;
@@ -2783,7 +3010,7 @@
     return `<div class="dialog nd" role="dialog" aria-modal="true" aria-label="New">
       <div class="dh"><span class="nd-crumb">${createCrumb()}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
       <div class="nd-types" role="radiogroup" aria-label="Type">${types.map(([t, icon, label], n) => `<button class="nd-type${d.t === t ? " on" : ""}" role="radio" aria-checked="${d.t === t}" data-a="nd-type:${t}" title="${label}  ·  Alt ${n + 1}">${ic(icon, 14)}${label}</button>`).join("")}</div>
-      <div class="db">${file ? "" : `<input class="big" id="dtitle" placeholder="${NEW_PH[d.t]}" autocomplete="off" value="${esc(d.name)}">`}${createBody()}</div>
+      <div class="db">${file || d.t === "sticky" ? "" : `<input class="big" id="dtitle" placeholder="${NEW_PH[d.t]}" autocomplete="off" value="${esc(d.name)}">`}${createBody()}</div>
       <div class="df">${d.t === "event" ? `<button class="btn sm" data-a="nd-evmore">More options…</button>` : ""}${d.t === "todo" ? `<span class="nd-more"><button class="switch${d.more ? " on" : ""}" data-a="d-more" role="switch" aria-checked="${!!d.more}"></button>Create more</span>` : ""}<span style="flex:1"></span>
         <button class="btn primary" data-a="create">${file ? "Choose files…" : "Create " + what + " " + kbd([MOD, "⏎"])}</button></div></div>`;
   }
@@ -2804,9 +3031,14 @@
     syncCreate();
     const d = S.draft, name = (d.name || "").trim(), fid = d.folder || null, sp = fid ? (folder(fid) || {}).space : d.space, title = layer.querySelector("#dtitle");
     const put = x => { if (!fid && sp) x.space = sp; if (fid) revealFolder(fid); return x; };
-    const at = modOn(sp, "boards") ? draftBoard(Object.assign({}, d, { space: sp })) : null, onBoard = (t, id) => { if (at && ["todo", "event", "note", "goal", "deck", "file"].includes(t)) putOnBoard(at, t, id, sp); };
+    const at = modOn(sp, "boards") ? draftBoard(Object.assign({}, d, { space: sp })) : null, onBoard = (t, id) => { if (at && ["todo", "event", "note", "sticky", "goal", "deck", "file"].includes(t)) putOnBoard(at, t, id, sp); };
     const done = () => { S.draft = null; closeLayer(); };
     if (d.t === "file") { done(); return pickFiles(fid, ids => ids.forEach(id => { const f = find("file", id); if (f) { put(f); onBoard("file", id); } })); }
+    if (d.t === "sticky") {
+      const text = (d.body || "").trim(); if (!text) { const b = layer.querySelector("#nd-body"); b && b.focus(); return; }
+      const x = put({ id: uid("s"), text, color: d.color || "amber", updated: "now", folder: fid }); D.stickies.unshift(x); onBoard("sticky", x.id);
+      done(); render(); return toast("Sticky created" + (fid ? " in " + folderName(fid) : ""));
+    }
     if (!name && d.t !== "canvas") { title && title.focus(); return; }
     if (d.t === "todo") {
       const t = put({ id: uid("t"), text: name, due: d.due || undefined, dur: d.dur || undefined, prio: d.prio || 0, folder: fid }); D.todos.unshift(t); onBoard("todo", t.id);
@@ -2893,7 +3125,7 @@
       ...(t === "todo" ? [{ icon: x.done ? "circle" : "circle-check", label: x.done ? "Mark as open" : "Mark as done", run: () => { x.done = !x.done; render(); } }] : []),
       ...(t === "deck" ? [{ icon: "repeat", label: "Review schedule  ·  " + srLabel(x) + "…", run: () => deckSrMenu(el, x) }] : []),
       "-",
-      { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => { const here = S.route === T.route(x) && T.fam === "content"; trashItem(t, id); here ? go(t === "note" ? "work/notes" : t === "canvas" ? "work/canvas" : t === "chat" ? "ai/new" : t === "file" ? "files/trash" : S.lastRoute[S.curProd] || "pin/inbox") : render(); } },
+      { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => { const here = S.route === T.route(x) && T.fam === "content"; trashItem(t, id); here ? go(t === "note" ? "work/notes" : t === "sticky" ? "work/stickies" : t === "canvas" ? "work/canvas" : t === "chat" ? "ai/new" : t === "file" ? "files/trash" : S.lastRoute[S.curProd] || "pin/inbox") : render(); } },
     ]);
   }
   // a ToDo's fields one at a time, as menus: the row menu and the details panel share them
@@ -2905,7 +3137,7 @@
   function todoTimer(x) {
     if (todoTiming(x)) return tmStop();
     if (D.timer.running) tmStop();
-    Object.assign(D.timer, { note: "", todo: x.id, folder: x.folder || null }); tmStart(); toast("Timer started on " + x.text);
+    Object.assign(D.timer, { note: "", todo: x.id, folder: x.folder || null, deck: null, entry: null }); tmStart(); toast("Timer started on " + x.text);
   }
   function todoMenuItems(el, x) {
     return [
@@ -2991,9 +3223,23 @@
   /* tracked time: a day, a duration, an optional note and a folder; shows on the folder's Plan tab and its timeline */
   function openTimeDialog(fid, editId, date) {
     const e = editId && D.timeLog.find(x => x.id === editId); if (editId && !e) return;
-    S.tdraft = e ? { id: e.id, note: tmText(e), date: e.date, start: e.start != null ? minToInput(e.start) : "", h: Math.floor(e.min / 60), m: e.min % 60, folder: logFolder(e), todo: e.todo || null } : { note: "", date: date || TODAY_ISO, start: "", h: "", m: "", folder: fid || null, todo: null };
+    S.tdraft = e ? { id: e.id, note: tmText(e), date: e.date, start: e.start != null ? minToInput(e.start) : "", h: Math.floor(Math.round(e.min) / 60), m: Math.round(e.min) % 60, exact: e.min, folder: logFolder(e), todo: e.todo || null } : { note: "", date: date || TODAY_ISO, start: "", h: "", m: "", folder: fid || null, todo: null };
     openLayer(timeDialogHtml(), l => l.querySelector(e ? "#tm-note" : "#tm-h").focus());
   }
+  // a length in hours and minutes (the weekly goal, the countdown); save returns false to keep the dialog open
+  function openDurDialog(title, hint, g, max, save) {
+    S.durSave = min => save(Math.min(max, min));
+    openLayer(`<div class="dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}" style="width:min(380px,calc(100vw - 32px))">
+      <div class="dh"><span style="font:var(--type-ui);font-weight:600">${esc(title)}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close">${ic("x")}</button></div>
+      <div class="db"><div class="ce-when"><input class="input tm-num" id="tg-h" type="number" min="0" max="${Math.floor(max / 60)}" step="1" placeholder="0" value="${Math.floor(g / 60) || ""}" aria-label="Hours"><span>h</span>
+        <input class="input tm-num" id="tg-m" type="number" min="0" max="59" step="5" placeholder="0" value="${g % 60 || ""}" aria-label="Minutes"><span>min</span><span class="pd-hint">${esc(hint)}</span></div></div>
+      <div class="df"><span style="flex:1"></span><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="dur-save">Save</button></div></div>`, l => { const i = l.querySelector(g >= 60 ? "#tg-h" : "#tg-m"); i.focus(); i.select(); });
+  }
+  const openGoalDialog = () => openDurDialog("Weekly goal", "a week", D.timeGoal || 0, 168 * 60, min => { D.timeGoal = min; toast(min ? "Weekly goal: " + tmDur(min) : "Weekly goal removed"); });
+  const openPomoDialog = () => openDurDialog("Count down from", "then the timer saves itself", tmPomo(), 600, min => {
+    if (!min) { toast("Enter how long to count down"); return false; }
+    Object.assign(D.timer, { pomo: true, pomoMin: min }); toast("Countdown: " + tmDur(min));
+  });
   function timeDialogHtml() {
     const d = S.tdraft, f = folder(d.folder), td = todo(d.todo), field = (icon, body) => `<div class="ce-f">${ic(icon, 16, "var(--text-tertiary)")}<div class="ce-fb">${body}</div></div>`;
     return `<div class="dialog" role="dialog" aria-modal="true">
@@ -3011,7 +3257,8 @@
   }
   function saveTimeDialog() {
     syncTimeDraft();
-    const d = S.tdraft, min = Math.max(0, Math.round(+d.h || 0)) * 60 + Math.max(0, Math.round(+d.m || 0)), { note, tags } = tmSplit(d.note);
+    const d = S.tdraft, typed = Math.max(0, Math.round(+d.h || 0)) * 60 + Math.max(0, Math.round(+d.m || 0)), { note, tags } = tmSplit(d.note);
+    const min = d.exact != null && typed === Math.round(d.exact) ? d.exact : typed; // an unchanged length keeps its seconds
     if (!min) { layer.querySelector("#tm-h").focus(); return toast("Enter how long you worked"); }
     const e = d.id ? D.timeLog.find(x => x.id === d.id) : { id: uid("tm") }; if (!e) return;
     if (!d.id) D.timeLog.push(e);
@@ -3037,6 +3284,7 @@
     const f = folder(id); if (!f) return;
     openMenu(el, [
       { icon: "folder-open", label: "Open", run: () => go("folder/" + id) },
+      ...(document.querySelector(`.fx [data-fsel="folder:${id}"]`) ? [{ icon: "pencil", label: "Rename", kbd: ["F2"], run: () => fxRename(id) }] : []),
       { icon: "folder-plus", label: "New subfolder", run: () => openFolderSettings(null, { parent: id }) },
       ...(modOn(f.space, "projects") ? [{ icon: "chart-gantt", label: "Timeline", run: () => A["tl-show"](id) }] : []),
       { icon: "settings-2", label: "Settings…", run: () => openFolderSettings(id) },
@@ -3235,11 +3483,13 @@
     add("Actions", "calendar-plus", "Create event", () => openCreate({ t: "event" }));
     if (modHere("boards")) { add("Actions", "goal", "Create goal", () => openCreate({ t: "goal" })); add("Actions", "square-kanban", "Create board", () => A["board-add"]()); }
     add("Actions", "file-text", "Create note", () => openCreate({ t: "note" }));
+    add("Actions", "sticky-note", "Create sticky", () => openCreate({ t: "sticky" }));
+    add("Actions", "folder-plus", "New folder here", () => fxRoute(S.route) ? fxNewFolder(ctxFolder()) : createItem("folder", ctxFolder()));
     add("Actions", "folder-plus", "Create folder", () => openCreate({ t: "folder" }));
     if (modHere("projects")) add("Actions", "folder-kanban", "Create project folder", () => createItem("project", ctxFolder()));
     add("Actions", S.theme === "dark" ? "sun" : "moon", "Switch to " + (S.theme === "dark" ? "light" : "dark") + " theme", () => { S.theme = S.theme === "dark" ? "light" : "dark"; render(); });
-    add("Actions", "panel-left", "Toggle sidebar", () => { S.collapsed = !S.collapsed; render(); }, ["["]);
-    [["pin/inbox", "inbox", "Inbox"], ["pin/calendar", "calendar", "Calendar"], ["pin/todos", "list-checks", "ToDos"], ["work/notes", "notebook-pen", "Notes"], ["files/all", "files", "All files"], ["files/recent", "clock", "Recent files"], ["work/canvas", "shapes", "Canvas"], ["plan/timelines", "chart-gantt", "Roadmap"], ["plan/boards", "square-kanban", "Boards"], ["plan/time", "timer", "Time tracking"], ["start", "house", "Start"], ["wiki/flashcards", "gallery-vertical-end", "Flashcards"], ["wiki/practice", "dumbbell", "Practice"], ["wiki/practice/test", "clipboard-check", "Practice test"], ["wiki/practice/braindump", "brain", "Brain dump"], ["wiki/tutor", "graduation-cap", "AI Tutor"], ["wiki/tutor/chat", "messages-square", "Tutor conversation"], ["wiki/tutor/summary", "scroll-text", "Tutor summary"], ["wiki/progress", "trending-up", "Track & progress"], ["files/folders", "folders", "All folders"], ["files/starred", "star", "Starred"], ["files/trash", "trash-2", "Trash"], ["files/kb", "library-big", "Knowledge base"], ["ai/new", "bot", "AI"], ["settings/general", "settings", "Settings"], ["settings/sidebar", "sliders-horizontal", "Customize sidebar"]]
+    add("Actions", "panel-left", "Toggle sidebar", () => { S.collapsed = !S.collapsed; sbPeek = false; render(); }, ["["]);
+    [["pin/inbox", "inbox", "Inbox"], ["pin/calendar", "calendar", "Calendar"], ["pin/todos", "list-checks", "ToDos"], ["work/notes", "notebook-pen", "Notes"], ["files/all", "files", "Files"], ["work/stickies", "sticky-note", "Stickies"], ["files/recent", "clock", "Recent files"], ["work/canvas", "shapes", "Canvas"], ["plan/timelines", "chart-gantt", "Timeline"], ["plan/boards", "square-kanban", "Boards"], ["plan/time", "timer", "Time tracking"], ["start", "house", "Start"], ["wiki/flashcards", "gallery-vertical-end", "Flashcards"], ["wiki/practice", "dumbbell", "Practice"], ["wiki/practice/test", "clipboard-check", "Practice test"], ["wiki/practice/braindump", "brain", "Brain dump"], ["wiki/tutor", "graduation-cap", "AI Tutor"], ["wiki/tutor/chat", "messages-square", "Tutor conversation"], ["wiki/tutor/summary", "scroll-text", "Tutor summary"], ["wiki/progress", "trending-up", "Track & progress"], ["files/starred", "star", "Starred"], ["files/trash", "trash-2", "Trash"], ["files/kb", "library-big", "Knowledge base"], ["ai/new", "bot", "AI"], ["settings/general", "settings", "Settings"], ["settings/sidebar", "sliders-horizontal", "Customize sidebar"]]
       .filter(([r]) => !routeMod(r) || modHere(routeMod(r))).forEach(([r, i, l]) => add("Go to", i, l, () => go(r)));
     D.spaces.forEach(sp => add("Go to", "settings-2", "Settings: " + sp.name, () => go("settings/space/" + sp.id)));
     D.boards.filter(b => modOn(b.space, "boards")).forEach(b => add("Boards", "square-kanban", b.name, () => go("plan/boards/" + b.id)));
@@ -3278,7 +3528,7 @@
       l => { const b = l.querySelector("#confirm-ok"); b.focus(); b.addEventListener("click", () => { closeLayer(); onOk(); }); });
   }
   function openShortcuts() {
-    const rows = [["Search / command menu", [MOD, "K"]], ["New (ToDo, event, note, goal…)", ["C"]], ["Type in “New”", ["Alt", "1", "–", "8"]], ["Toggle sidebar", ["["]], ["Start", ["0"]], ["Open a space", ["1", "–", "9"]], ["Settings", [","]], ["Close dialog or menu", ["Esc"]], ["Create from dialog", [MOD, "⏎"]], ["Element actions", ["Right-click"]], ["Move into a folder", ["Drag"]],
+    const rows = [["Search / command menu", [MOD, "S"]], ["New (ToDo, event, note, goal…)", ["C"]], ["Type in “New”", ["Alt", "1", "–", "8"]], ["Toggle sidebar", ["["]], ["Start", ["0"]], ["Open a space", ["1", "–", "9"]], ["Settings", [","]], ["Close dialog or menu", ["Esc"]], ["Create from dialog", [MOD, "⏎"]], ["Element actions", ["Right-click"]], ["Move into a folder", ["Drag"]],
       ["Calendar: day / week / month / year", ["D", "W", "M", "Y"]], ["Calendar: schedule / 4 days", ["S", "X"]], ["Calendar: today / next / previous", ["T", "J", "K"]], ["Calendar: new / edit / delete event", ["C", "E", "Del"]], ["Calendar: search / go to date", ["/", "G"]]];
     openLayer(`<div class="dialog" style="width:min(440px,calc(100vw - 32px))"><div class="dh"><span style="font:var(--type-heading)">Keyboard shortcuts</span><span style="flex:1"></span><button class="ib" data-a="close">${ic("x")}</button></div><div class="db">${rows.map(([l, k]) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-subtle)"><span style="color:var(--text-secondary)">${l}</span><span style="display:flex;gap:3px">${kbd(k)}</span></div>`).join("")}</div></div>`);
   }
@@ -3370,7 +3620,7 @@
     "sd-save": () => saveSpaceDialog(),
     "sd-del": () => { const id = S.sdraft && S.sdraft.id; S.sdraft = null; closeLayer(); deleteSpace(id); },
     sec: (k) => { S.closedSecs.has(k) ? S.closedSecs.delete(k) : S.closedSecs.add(k); store.set("closedSecs", [...S.closedSecs]); render(); },
-    collapse: () => { S.collapsed = !S.collapsed; render(); },
+    collapse: () => { S.collapsed = !S.collapsed; sbPeek = false; render(); },
     theme: () => { S.theme = S.theme === "dark" ? "light" : "dark"; render(); },
     settheme: (v) => { S.theme = v; render(); },
     palette: () => openPalette(),
@@ -3382,6 +3632,13 @@
       if (!el) return mk("kanban");
       openMenu(el, [{ head: "New board" }, ...BOARD_TPLS.map(([t, icon, cols, name]) => ({ icon, label: name === "Goals" ? "Goals  ·  " + cols : cols, run: () => mk(t) }))]); },
     "board-menu": (v, el) => boardMenu(el, v),
+    "fx-view": (v) => { S.fview = v; store.set("fview", v); render(); },
+    "fx-sort": (v, el) => openMenu(el, [{ head: "Sort by" }, ...[["kind", "shapes", "Kind"], ["name", "a-large-small", "Name"]].map(([k, icon, label]) => ({ icon, label, check: (S.fsort === "name" ? "name" : "kind") === k, run: () => { S.fsort = k; store.set("fsort", k); render(); } }))]),
+    "fx-back": () => { const r = S.fback.pop(); if (!r) return; S.ffwd.push(S.route); S.fnav = true; go(r); S.fnav = false; },
+    "fx-fwd": () => { const r = S.ffwd.pop(); if (!r) return; S.fback.push(S.route); S.fnav = true; go(r); S.fnav = false; },
+    "fx-newfolder": (v) => fxNewFolder(v || null),
+    "sticky-add": () => { const id = uid("s"); D.stickies.unshift({ id, text: "", color: "amber", updated: "now", folder: ctxFolder(), fresh: true }); if (S.route.startsWith("work/stickies")) render(); else go("work/stickies/" + id); focusEdit(`[data-edit="sticky:${id}"]`); },
+    "sticky-color": (v, el) => { const x = find("sticky", v); if (!x) return; openMenu(el, Object.keys(STICKY_COLORS).map(k => ({ lead: `<span style="width:15px;display:grid;place-items:center"><span style="width:11px;height:11px;border-radius:3px;background:${STICKY_COLORS[k][1]}"></span></span>`, label: k[0].toUpperCase() + k.slice(1), check: (x.color || "amber") === k, run: () => { x.color = k; render(); } }))); },
     "bcol-add": (v) => { const b = board(v); if (!b) return; const c = { id: uid("bc"), name: "New column" }; b.cols.push(c); render(); focusEdit(`[data-edit="bcol-name:${b.id}:${c.id}"]`); },
     "bcol-menu": (v, el) => { const [bid, cid] = v.split("|"); boardColMenu(el, bid, cid); },
     "bcard-add": (v, el) => { const [bid, cid] = v.split("|"), b = board(bid); if (b) boardAddMenu(el, b, cid); },
@@ -3396,13 +3653,20 @@
     "tm-add": (v) => { const [date, fid] = (v || "").split("|"); openTimeDialog(fid || null, null, date || null); },
     "tm-cont": (v) => tmContinue(v),
     "tm-tab": (v) => go("plan/time/" + v),
-    "tm-more": () => { S.tmDays += 7; render(); },
+    "tm-day": (v) => { const el = document.getElementById("tw-" + v); if (!el) return openTimeDialog(null, null, v); el.scrollIntoView({ block: "start", behavior: "smooth" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); },
     "tm-week": (v) => { S.tmWeek = v === "0" ? 0 : Math.max(0, S.tmWeek + +v); render(); },
     "tm-range": (v) => { S.tmRange = v; store.set("tmRange", v); render(); },
     "tm-t-folder": (v, el) => folderPicker(el, D.timer.folder, fid => { D.timer.folder = fid; render(); }),
     "tm-t-todo": (v, el) => openMenu(el, [{ icon: "circle-off", label: "No ToDo", check: !D.timer.todo, run: () => { D.timer.todo = null; render(); } }, "-", ...D.todos.filter(t => !t.done).map(t => ({ icon: "circle", label: t.text, check: D.timer.todo === t.id, run: () => { D.timer.todo = t.id; if (!D.timer.folder && t.folder) D.timer.folder = t.folder; render(); } }))]),
-    "tm-pomo": () => { if (D.timer.running) return toast("Stop the timer to change this"); D.timer.pomo = !D.timer.pomo; render(); },
-    "tm-goal": (v, el) => openMenu(el, [{ head: "Hours a week" }, ...[5, 10, 15, 20, 30, 40].map(h => ({ icon: "target", label: h + "h", check: D.timeGoal === h * 60, run: () => { D.timeGoal = h * 60; render(); } })), "-", { icon: "x", label: "No goal", check: !D.timeGoal, run: () => { D.timeGoal = 0; render(); } }]),
+    "tm-pomo": (v, el) => { if (D.timer.running) return toast("Stop the timer to change this");
+      const T = D.timer, pre = [15, 25, 45, 60, 90], own = !pre.includes(tmPomo()), pick = m => () => { T.pomo = true; T.pomoMin = m; render(); };
+      openMenu(el, [{ head: "Count down from" }, ...pre.map(m => ({ icon: "hourglass", label: tmDur(m), check: T.pomo && tmPomo() === m, run: pick(m) })),
+        { icon: "pencil", label: own ? "Custom · " + tmDur(tmPomo()) : "Custom…", check: T.pomo && own, run: openPomoDialog }, "-", { icon: "timer", label: "Count up", check: !T.pomo, run: () => { T.pomo = false; render(); } }]); },
+    "tm-goal": (v, el) => { const pre = [5, 10, 15, 20, 30, 40], g = D.timeGoal, own = g && !pre.includes(g / 60);
+      openMenu(el, [{ head: "Hours a week" }, ...pre.map(h => ({ icon: "target", label: h + "h", check: g === h * 60, run: () => { D.timeGoal = h * 60; render(); } })),
+        { icon: "pencil", label: own ? "Custom · " + tmDur(g) : "Custom…", check: !!own, run: openGoalDialog }, "-", { icon: "x", label: "No goal", check: !g, run: () => { D.timeGoal = 0; render(); } }]); },
+    "dur-save": () => { const v = id => Math.max(0, Math.round(+layer.querySelector("#" + id).value || 0)), min = v("tg-h") * 60 + Math.min(59, v("tg-m"));
+      if (S.durSave && S.durSave(min) === false) return; S.durSave = null; closeLayer(); render(); },
     "tm-f-folder": (v, el) => { const seen = [...new Set(D.timeLog.map(logFolder))].filter(Boolean); openMenu(el, [{ icon: "folders", label: "All folders", check: S.tmFolder === undefined, run: () => { S.tmFolder = undefined; render(); } }, { icon: "folder-x", label: "No folder", check: S.tmFolder === null, run: () => { S.tmFolder = null; render(); } }, "-", ...seen.map(id => ({ lead: folderIcon(folder(id), 15), label: folderName(id), check: S.tmFolder === id, run: () => { S.tmFolder = id; render(); } }))]); },
     "tm-f-tag": (v, el) => openMenu(el, [{ icon: "hash", label: "All tags", check: !S.tmTag, run: () => { S.tmTag = null; render(); } }, ...(tmAllTags().length ? ["-"] : []), ...tmAllTags().map(t => ({ icon: "hash", label: t, check: S.tmTag === t, run: () => { S.tmTag = t; render(); } }))]),
     "tm-csv": () => tmExport(),
@@ -3414,6 +3678,12 @@
     "tl-empty": () => { S.tlEmpty = !S.tlEmpty; store.set("tlEmpty", S.tlEmpty); render(); },
     "tl-add": (v, el) => tlAddMenu(el, v || null),
     // the folder is picked in each dialog; a deck gets a folder so its reviews show
+    "tl-time": (v, el) => {
+      const [a, b, fid] = v.split("|"), es = D.timeLog.filter(e => e.date >= a && e.date <= b && logFolder(e) === (fid || null)).sort((p, q) => p.date.localeCompare(q.date) || (p.start ?? -1) - (q.start ?? -1));
+      openMenu(el, [{ head: (a === b ? fmtShort(a) : "Week of " + fmtShort(a)) + " · " + fmtMin(tmSum(es)) },
+        ...es.map(e => ({ icon: "timer", label: tmWhat(e) + " · " + (a !== b ? fmtShort(e.date) + ", " : "") + tmDur(e.min), run: () => openTimeDialog(null, e.id) })), "-",
+        { icon: "plus", label: "Add time", run: () => openTimeDialog(fid || null, null, a === b ? a : null) }, { icon: "clock", label: "Open time tracking", run: () => go("plan/time/sessions") }]);
+    },
     "tl-add-any": (v, el) => openMenu(el, [{ head: "Add to a timeline" }, ...tlNewItems(null),
       { icon: "repeat", label: "Flashcard deck reviews…", run: () => openMenu(el, D.decks.length ? [{ head: "Which deck?" }, ...D.decks.map(k => ({ icon: "gallery-vertical-end", label: k.name + (k.folder ? "  ·  " + folderName(k.folder) : ""), run: () => A["deck-folder"](k.id, el) }))] : [{ icon: "gallery-vertical-end", label: "No decks yet" }]) }]),
     "tl-scale": (v) => { S.tlPx = TL_PX[v]; store.set("tlPx", S.tlPx); Object.keys(tlKeep).forEach(k => delete tlKeep[k]); render(); },
@@ -3454,7 +3724,7 @@
     study: (v) => { S.study = { deck: v, i: 0, flipped: false, good: 0, started: Date.now() }; go("wiki/flashcards/" + v); },
     flip: () => { S.study.flipped = !S.study.flipped; render(); },
     rate: (v) => { const k = D.decks.find(x => x.id === S.study.deck), card = k.cards[S.study.i]; card.known = v === "good"; if (v === "good") S.study.good++; S.study.i++; S.study.flipped = false; k.last = "now";
-      if (S.study.i >= k.cards.length) { logLearning("study", k.name, S.study.good, k.cards.length); deckReviewed(k, S.study.good, k.cards.length, S.study.started ? Math.max(1, Math.round((Date.now() - S.study.started) / 6e4)) : k.cards.length); }
+      if (S.study.i >= k.cards.length) { logLearning("study", k.name, S.study.good, k.cards.length); deckReviewed(k, S.study.good, k.cards.length, S.study.started ? Math.max(1, Math.round((Date.now() - S.study.started) / 1000)) / 60 : k.cards.length); }
       render(); },
     pick: (v) => { const p = S.practice; if (p.picked !== null) return; p.picked = +v; if (p.qs[p.i].options[p.picked] === p.qs[p.i].a) p.score++; render(); },
     "practice-next": () => { const p = S.practice; p.i++; p.picked = null; if (p.i >= p.qs.length) logLearning("practice", "Mixed decks", p.score, p.qs.length); render(); },
@@ -3542,7 +3812,8 @@
     "ibx-type": (v) => { const F = ibxFilter(); F.types[v] = !F.types[v]; ibxSet(); },
     "ibx-folder": (v, el) => ibxFolderMenu(el),
     "ibx-order": (v) => { ibxFilter().order = v; ibxSet(); },
-    "ibx-reset": () => { const F = ibxFilter(); F.types = { todo: true, event: true, goal: true }; F.folder = ""; ibxSet(); },
+    "ibx-sortmenu": (v, el) => { const F = ibxFilter(); openMenu(el, [{ head: "Sort by" }, ...IBX_ORDERS.map(([k, l]) => ({ icon: { time: "clock", type: "shapes", folder: "folder", prio: "signal-high" }[k], label: l, check: F.order === k, run: () => { F.order = k; ibxSet(); } }))]); },
+    "ibx-reset": () => { const F = ibxFilter(); F.types = Object.fromEntries(IBX_KINDS.map(([k]) => [k, true])); F.folder = ""; ibxSet(); },
     "rev-done": (v) => revDone(v),
     "rev-later": (v) => openReschedule(v),
     "rv-quick": (v) => { const i = layer && layer.querySelector("#rv-date"); if (i) i.value = addIso(TODAY_ISO, +v); },
@@ -3726,6 +3997,16 @@
     curBoard().items.push({ id, kind, text: "", x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)), w: kind === "sticky" ? 180 : 220, color: "amber" });
     render(); setTimeout(() => { const el = document.querySelector(`[data-edit="canvas:${id}"]`); el && el.focus(); });
   }
+  // Files: a click selects, a double-click opens (on a touch screen a tap opens); a click on empty space clears the selection
+  const fxTouch = matchMedia("(hover: none)").matches;
+  document.addEventListener("click", e => {
+    const fx = e.target.closest && e.target.closest(".fx"); if (!fx || e.target.closest("[data-a],[contenteditable='true'],button,input")) return;
+    const el = e.target.closest("[data-fsel]");
+    if (el && fxTouch) return fxOpen(el.dataset.fsel);
+    fxSelect(el ? el.dataset.fsel : null);
+  });
+  document.addEventListener("dblclick", e => { const el = e.target.closest && e.target.closest(".fx [data-fsel]"); if (!el || e.target.closest("[contenteditable='true'],button")) return; fxOpen(el.dataset.fsel); });
+  document.addEventListener("contextmenu", e => { const el = e.target.closest && e.target.closest(".fx [data-fsel]"); if (el) fxSelect(el.dataset.fsel); }, true);
   document.addEventListener("dblclick", e => {
     const cv = e.target.id === "canvas" && e.target; if (!cv) return;
     const r = cv.getBoundingClientRect(); addCanvasItem("card", e.clientX - r.left - 20, e.clientY - r.top - 14);
@@ -3767,6 +4048,16 @@
       if (text) { t.text = text; D.events.forEach(ev => { if (ev.todo === id) ev.title = text; }); } else el.textContent = t.text;
     }
     if (kind === "canvas") { const c = cvFind(id); if (c) c.text = text; }
+    if (kind === "sticky") { const x = find("sticky", id); if (!x) return;
+      if (!text && x.fresh) { D.stickies.splice(D.stickies.indexOf(x), 1); const card = el.closest(".sticky-card"); card && card.remove(); }
+      else { if (x.text !== text) x.updated = "now"; x.text = text; delete x.fresh; } }
+    if (kind === "folder-name") { // no re-render here, so a click that ended the edit still lands
+      const f = folder(id); S.frename = null; if (!f) return;
+      if (text) f.name = text; else el.textContent = f.name;
+      el.removeAttribute("contenteditable"); el.classList.remove("editable"); delete el.dataset.edit;
+      const tile = el.closest("[data-fsel]"); if (tile) { tile.setAttribute("draggable", "true"); tile.title = f.name; }
+      document.querySelectorAll(`.sidebar [data-a="openfolder:${id}"] .lbl`).forEach(x => x.textContent = f.name);
+    }
     if (kind === "board-name") { const b = board(id); if (b) { if (text) b.name = text; else el.textContent = b.name; document.querySelectorAll(`.sidebar [data-a="go:plan/boards/${id}"] .lbl`).forEach(x => x.textContent = b.name); } }
     if (kind === "bcol-name") { const b = board(id), c = b && b.cols.find(x => x.id === n); if (c) { if (text) c.name = text; else el.textContent = c.name; } }
     save();
@@ -3774,7 +4065,8 @@
 
   document.addEventListener("keydown", e => {
     const typing = /INPUT|TEXTAREA/.test(e.target.tagName) || e.target.isContentEditable;
-    if ((e.metaKey || e.ctrlKey) && /^[ks]$/.test(e.key.toLowerCase())) { e.preventDefault(); layer ? closeLayer() : openPalette(); return; }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); if (!layer) openPalette(); else if (layer.querySelector(".palette")) closeLayer(); return; } // search; the browser's "save page" never shows
+    if (e.key === "Escape" && /^folder-name:/.test((e.target.dataset && e.target.dataset.edit) || "")) { const f = folder(e.target.dataset.edit.split(":")[1]); if (f) e.target.textContent = f.name; e.target.blur(); return; }
     if (e.key === "Escape") { if (menuEl) closeMenu(); else if (layer) closeLayer(); else if (calPop) closeCalPop(); else if (typing) e.target.blur(); else if (S.panel) closePanel(); return; }
     if (e.altKey && layer && S.draft && layer.querySelector(".nd") && /^Digit[1-9]$/.test(e.code)) { e.preventDefault(); const T = newTypes(S.draft.space)[+e.code.slice(5) - 1]; if (T) setCreateType(T[0]); return; }
     if (e.key === "Enter" && e.target.dataset && /^todo-text:/.test(e.target.dataset.edit || "")) { e.preventDefault(); e.target.blur(); return; }
@@ -3783,7 +4075,7 @@
       if (g && text) { (g.steps = g.steps || []).push({ id: uid("gs"), text, done: false }); render(); const n = document.getElementById("gs-new"); n && n.focus(); }
       return;
     }
-    if (e.key === "Enter" && e.target.dataset && /^(goal-title|goal-step|board-name|bcol-name):/.test(e.target.dataset.edit || "")) { e.preventDefault(); e.target.blur(); return; }
+    if (e.key === "Enter" && e.target.dataset && /^(goal-title|goal-step|board-name|bcol-name|folder-name):/.test(e.target.dataset.edit || "")) { e.preventDefault(); e.target.blur(); return; }
     if (e.target.id === "bk-edit" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.blur(); return; }
     if (e.target.id === "sp-name" && e.key === "Enter") { e.preventDefault(); e.target.blur(); return; }
     if (layer && layer.querySelector(".cal-ed") && ((e.metaKey || e.ctrlKey) && e.key === "Enter" || (e.target.id === "ce-title" && e.key === "Enter"))) { e.preventDefault(); saveEd(); return; }
@@ -3797,7 +4089,7 @@
     if (layer && S.rev && layer.querySelector(".rv") && e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); saveReschedule(); return; }
     if (e.target.id === "gd-date" && e.key === "Enter") { e.preventDefault(); A["cal-gd"](); return; }
     if (e.target.id === "cal-q" && e.key === "Enter") { e.preventDefault(); return; }
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && layer && S.draft && layer.querySelector("#dtitle")) { submitCreate(); return; }
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && layer && S.draft && layer.querySelector(".nd")) { e.preventDefault(); submitCreate(); return; }
     if (e.target.id === "fd-name" && e.key === "Enter") { e.preventDefault(); saveFolderDialog(); return; }
     if (e.target.id === "prompt" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(e.target.value); return; }
     if (e.target.id === "tutor-prompt" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); tutorAsk(e.target.value); return; }
@@ -3807,6 +4099,7 @@
       D.todos.unshift({ id: uid("t"), text: e.target.value.trim(), prio: 0, folder: null }); render();
       const inp = document.getElementById("todo-new"); inp && inp.focus(); return;
     }
+    if (!typing && !layer && fxKey(e)) { e.preventDefault(); return; }
     if (typing || layer || e.metaKey || e.ctrlKey || e.altKey) return;
     if (S.route === "pin/calendar" && calKey(e)) return;
     if (/^wiki\/flashcards\/./.test(S.route) && S.study.deck) {
@@ -3818,7 +4111,7 @@
       if (e.key === "Enter" && S.practice.picked !== null) { A["practice-next"](); return; }
     }
     if (e.key === "c") { e.preventDefault(); openCreate(); }
-    else if (e.key === "[") { S.collapsed = !S.collapsed; render(); }
+    else if (e.key === "[") { S.collapsed = !S.collapsed; sbPeek = false; render(); }
     else if (e.key === "0") go("start");
     else if (/^[1-9]$/.test(e.key)) { const sp = D.spaces[+e.key - 1]; if (sp) A.space(sp.id); }
     else if (e.key === ",") A.product("settings");
@@ -3841,12 +4134,14 @@
   // tick the running timer label without re-rendering the page
   setInterval(() => {
     if (!D.timer.running) return;
-    if (D.timer.pomo && tmElapsed() >= POMO_MIN * 6e4) { tmStop(); return toast(`${POMO_MIN} minutes done · time for a short break`); }
+    if (D.timer.pomo && tmElapsed() >= tmPomo() * 6e4) { const len = tmPomo(); tmStop(); return toast(`${tmDur(len)} done · time for a short break`); }
     document.querySelectorAll("[data-tm-clock]").forEach(c => { c.textContent = tmClock(); });
+    document.querySelectorAll("[data-tm-up]").forEach(c => { c.textContent = fmtClock(tmElapsed()); });
   }, 1000);
   setTimeout(tmAwayCheck);
   // the timer's note saves as it is typed; Enter starts the timer
   document.addEventListener("input", e => { if (e.target.id === "tm-q") { D.timer.note = e.target.value; save(); } });
+  document.addEventListener("keydown", e => { if ((e.target.id === "tg-h" || e.target.id === "tg-m") && e.key === "Enter") { e.preventDefault(); A["dur-save"](); } });
   document.addEventListener("keydown", e => { if (e.target.id === "tm-q" && e.key === "Enter") { e.preventDefault(); if (D.timer.running) e.target.blur(); else tmStart(); } });
 
   // a saved space that is gone means Start; a page that needs a space opens in its own (or the last one)

@@ -58,8 +58,10 @@ window.DEMO = {
         { q: "What is a codon?", a: "Three bases that code for one amino acid" },
       ] },
     ],
+    stickies: [
+      { id: "demo-s1", text: "Exam: bring calculator and ID", color: "amber", updated: "1d", folder: "demo-bio" },
+    ],
     notes: [
-      { id: "demo-s1", title: "", body: "Exam: bring calculator and ID", labels: [], updated: "1d", folder: "demo-bio" },
       { id: "demo-n1", title: "Mitosis in short", body: "Prophase: chromosomes condense.\nMetaphase: they line up in the middle.\nAnaphase: the chromatids separate.\nTelophase: two nuclei form.", labels: [], updated: "2d", folder: "demo-bio" },
       { id: "demo-n3", title: "Exam topics", body: "The exam covers cell biology, cell division and genetics.\n\nLab work counts for about a fifth of the points.", labels: [], updated: "3d", folder: "demo-bio" },
       { id: "demo-n2", title: "Questions for office hours", body: "How much of the lab work is in the exam?\nDo we need the full Krebs cycle?", labels: [], updated: "1d", folder: "demo-bio" },

@@ -34,6 +34,7 @@ window.DATA = {
   // time log: { id, date (ISO), min, start?, folder | todo | deck, note?, tags? } — shown in Time tracking and as small bars on each folder's timeline
   timeLog: [],
   notes: [],
+  stickies: [],
   canvases: [],
   decks: [],
   tutorLog: [],

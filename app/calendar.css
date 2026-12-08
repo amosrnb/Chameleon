@@ -232,3 +232,6 @@ body.cal-dragging,body.cal-dragging *{cursor:grabbing!important;user-select:none
 .cal-side-btn.on{background:var(--bg-selected);color:var(--text-primary)}
 @media (max-width:1100px){.cal-page{position:relative}.cal-side{display:none}.cal-side-btn{display:inline-grid}.cal-page.side-on .cal-side{display:flex;position:absolute;right:0;top:0;bottom:0;z-index:8;background:var(--bg-panel);box-shadow:var(--shadow-popover)}}
 @media (max-width:760px){.cal-search{display:none}.cal-range{font-size:15px}.cal-gut{width:44px}.cal-srow{grid-template-columns:90px 14px minmax(0,1fr)}.cal-sloc{display:none}.cal-sday{grid-template-columns:90px minmax(0,1fr)}}
+/* the calendar's side: the switch for things without a folder, under the folders */
+.cal-crow.cal-loose{margin-top:4px;padding-right:6px}
+.cal-crow.cal-loose .lbl{color:var(--text-secondary)}
