@@ -1279,3 +1279,34 @@ button:focus-visible,.nav:focus-visible,[tabindex]:focus-visible{outline:none;bo
 .ibx-tl-scroll::-webkit-scrollbar-track{margin:0 18px}
 /* Upcoming and Overdue: past ten entries the list scrolls inside the box */
 .ibx-list.is-capped{overflow-y:auto;overscroll-behavior:contain}
+
+/* ToDos: filter bar and colour-coded priorities */
+.td-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:14px}
+.td-prios{gap:4px}
+.td-bar .tlv-ly>:first-child{opacity:1}
+.td-prios.has-on .tlv-ly:not(.on)>:first-child{opacity:.4}
+.td-due>i:last-child{opacity:.6}
+.td-count{margin-left:10px;font-size:11px;color:var(--text-tertiary)}
+.todo.done .todo-pr{opacity:.45}
+.td-search{flex-basis:190px}
+
+/* a done ToDo in the calendar: filled circle, white tick (inverted in the dark theme) */
+.ck-done{display:inline-grid;place-items:center;flex:none;width:var(--s);height:var(--s);vertical-align:-.15em}
+.ck-done::before{content:"";grid-area:1/1;width:92%;height:92%;border-radius:50%;background:var(--accent)}
+.ck-done>i{grid-area:1/1;color:var(--on-accent);-webkit-text-stroke:.4px currentColor}
+/* a tick is optically centred a touch below its box: its three ends then sit the same distance from the circle */
+.ck-done>i,.todo-ck>i{transform:translateY(.1em)}
+/* ToDos: ticking one off */
+.todos .todo.is-checking{pointer-events:none}
+.todos .todo.is-checking .todo-ck{background:var(--accent);border-color:var(--accent);animation:td-pop .32s cubic-bezier(.3,1.6,.5,1)}
+.todos .todo.is-checking .todo-ck i{animation:td-tick .24s .06s cubic-bezier(.2,.8,.3,1) both}
+.todos .todo.is-checking .todo-t{color:var(--text-tertiary);transition:color .3s ease}
+.todos .todo.is-checking .todo-x{opacity:0}
+.todo-strike{background:linear-gradient(currentColor,currentColor) no-repeat 0 56%/0 1.5px;animation:td-strike .3s .08s cubic-bezier(.4,0,.2,1) forwards}
+.todos .todo.is-leaving{min-height:0;height:0!important;opacity:0;overflow:hidden;border-bottom-color:transparent;transition:height .26s cubic-bezier(.4,0,.2,1),opacity .2s ease,border-color .26s}
+.todos .todo.is-arrived{animation:td-in .32s cubic-bezier(.2,.7,.3,1)}
+@keyframes td-pop{0%{transform:scale(.78)}100%{transform:scale(1)}}
+@keyframes td-tick{from{opacity:0;transform:scale(.3) rotate(-12deg)}}
+@keyframes td-strike{to{background-size:100% 1.5px}}
+@keyframes td-in{from{opacity:0;transform:translateY(-4px)}}
+@media (prefers-reduced-motion:reduce){.todos .todo.is-arrived{animation:none}}

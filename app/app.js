@@ -44,9 +44,11 @@
   }
   const firstSpaces = !(D.spaces && D.spaces.length);
   if (firstSpaces) D.spaces = [{ id: "sp-main", name: "Personal", icon: "house", color: "blue" }];
-  // priorities in greys: the icon tells them apart, red is kept for what is overdue (saved data still has the old colors)
-  const PRIO_COLORS = ["var(--text-tertiary)", "var(--text-primary)", "var(--text-secondary)", "var(--text-secondary)", "var(--text-tertiary)"];
-  D.priorities.forEach(p => { if (PRIO_COLORS[p.id]) p.color = PRIO_COLORS[p.id]; });
+  // priorities: one circled family (! up – down) told apart by shape and colour: urgent red, high orange, medium yellow, low blue, none grey
+  // (saved data still has older icons and colors)
+  const PRIO_COLORS = ["var(--text-tertiary)", "var(--prio-urgent)", "var(--prio-high)", "var(--prio-medium)", "var(--prio-low)"];
+  const PRIO_ICONS = ["", "circle-alert", "circle-arrow-up", "circle-minus", "circle-arrow-down"];
+  D.priorities.forEach(p => { if (PRIO_COLORS[p.id]) p.color = PRIO_COLORS[p.id]; if (PRIO_ICONS[p.id]) p.icon = PRIO_ICONS[p.id]; });
   D.todos.forEach(t => { if (t.done && !("doneAt" in t)) t.doneAt = null; });
   const syncDone = () => D.todos.forEach(t => { if (t.done) { if (t.doneAt === undefined) t.doneAt = TODAY_ISO; } else if ("doneAt" in t) delete t.doneAt; });
   let saveTimer = 0;
@@ -623,8 +625,9 @@
   }
   const ibxSet = () => { store.set("ibxF", S.ibxF); render(); };
   const folderOrder = () => { const out = [], walk = list => list.forEach(f => { out.push(f.id); walk(kids(f.id)); }); walk(roots(S.space)); return out; };
-  function ibxFolderMenu(el) {
-    const F = ibxFilter(), pick = id => () => { F.folder = id; ibxSet(); };
+  function ibxFolderMenu(el) { const F = ibxFilter(); folderPickMenu(el, F.folder, id => { F.folder = id; ibxSet(); }); }
+  function folderPickMenu(el, cur, set) {
+    const F = { folder: cur }, pick = id => () => set(id);
     openMenu(el, [{ icon: "folders", label: "All folders", check: F.folder === "", run: pick("") }, "-",
       ...folderOrder().map(id => { const f = folder(id); return { lead: `<span style="display:inline-block;flex:none;width:${(fpath(id).length - 1) * 14}px"></span>${folderIcon(f, 15)}`, label: f.name, check: F.folder === id, run: pick(id) }; }),
       { icon: "folder-x", label: "No folder", check: F.folder === "none", run: pick("none") }]);
@@ -1788,15 +1791,56 @@
         : emptyState("trash-2", "Trash is empty", "Things you delete land here first, so you can still restore them.")}
     </div></div>`;
   }
+  // ToDos filters: search, priorities (none picked = all), folder (with its subfolders) and due date; all but the search are kept
+  const TD_DUE = [["", "Any date", "calendar"], ["over", "Overdue", "calendar-x"], ["today", "Today", "calendar-check"], ["week", "Next 7 days", "calendar-range"], ["later", "Later", "calendar-arrow-up"], ["none", "No date", "calendar-off"]];
+  function todoFilter() {
+    const f = S.todoF = S.todoF || store.get("todoF", {}) || {};
+    f.prio = (Array.isArray(f.prio) ? f.prio : []).filter(p => D.priorities.some(x => x.id === p));
+    if (!f.folder || (f.folder !== "none" && !folder(f.folder))) f.folder = "";
+    if (!TD_DUE.some(([k]) => k === f.due)) f.due = "";
+    f.q = f.q || "";
+    return f;
+  }
+  const todoFSet = () => { const F = S.todoF; store.set("todoF", { prio: F.prio, folder: F.folder, due: F.due }); render(); };
+  function todoMatch(F = todoFilter()) {
+    const q = F.q.trim().toLowerCase();
+    const inFolder = F.folder === "" ? () => true : F.folder === "none" ? t => !t.folder : (ids => t => ids.has(t.folder))(new Set(subtreeIds(F.folder)));
+    const dueOk = t => { if (!F.due) return true; if (F.due === "none") return !t.due; if (!t.due) return false; const dd = dayDiff(t.due); return F.due === "over" ? !t.done && dd < 0 : F.due === "today" ? dd === 0 : F.due === "week" ? dd >= 0 && dd <= 7 : dd > 7; };
+    return t => (!F.prio.length || F.prio.includes(t.prio || 0)) && inFolder(t) && dueOk(t) && (!q || t.text.toLowerCase().includes(q));
+  }
   function viewTodos() {
-    const open = D.todos.filter(t => !t.done), done = D.todos.filter(t => t.done);
-    const row = t => { const pr = prio(t.prio); return `<div class="todo${t.done ? " done" : ""}${selRow(t.id)}" data-a="todo-edit:${t.id}" data-drag="todo:${t.id}" draggable="true"><button class="todo-ck" data-a="todo:${t.id}" role="checkbox" aria-checked="${!!t.done}" title="${t.done ? "Mark as open" : "Mark as done"}">${t.done ? ic("check", 12) : ""}</button><span class="todo-t" data-tt="${t.id}">${esc(t.text)}</span>${pr.id ? `<span title="${pr.name}">${ic(pr.icon, 13, pr.color)}</span>` : ""}${t.due ? `<span class="mono" style="color:${!t.done && dayDiff(t.due) < 0 ? "var(--danger)" : "var(--text-tertiary)"}">${t.due}</span>` : ""}<button class="ib sm todo-x" data-a="imenu:todo|${t.id}" title="More">${ic("ellipsis", 13)}</button></div>`; };
-    return header("ToDos", { lead: ic("list-checks", 16, "var(--text-secondary)"), count: open.length, actions: `<button class="btn sm primary" data-a="newtodo">${ic("plus", 13)}New ToDo</button>` }) +
-      `<div class="scroll"><div class="todos">
+    const F = todoFilter(), match = todoMatch(F), filtered = !!(F.prio.length || F.folder || F.due || F.q.trim());
+    const allOpen = D.todos.filter(t => !t.done), open = allOpen.filter(match), done = D.todos.filter(t => t.done && match(t));
+    const prios = [...D.priorities.filter(p => p.id), ...D.priorities.filter(p => !p.id)], due = TD_DUE.find(([k]) => k === F.due);
+    const fName = F.folder === "" ? "Folder" : F.folder === "none" ? "No folder" : esc(folderName(F.folder));
+    const bar = `<div class="td-bar">
+      <div class="tlv-layers td-prios${F.prio.length ? " has-on" : ""}" role="group" aria-label="Priority">${prios.map(p => `<button class="tlv-ly${F.prio.includes(p.id) ? " on" : ""}" data-a="td-prio:${p.id}" aria-pressed="${F.prio.includes(p.id)}" title="Show ${p.id ? p.name.toLowerCase() + " priority" : "ToDos without a priority"}">${ic(p.icon, 12, p.color)}${p.id ? p.name : "No priority"}</button>`).join("")}</div>
+      <button class="tlv-ly ibx-fsel${F.folder ? " on" : ""}" data-a="td-folder" aria-haspopup="menu">${F.folder && F.folder !== "none" ? folderIcon(folder(F.folder), 12) : ic(F.folder ? "folder-x" : "folders", 12)}<span>${fName}</span>${ic("chevron-down", 12)}</button>
+      <button class="tlv-ly td-due${F.due ? " on" : ""}" data-a="td-due" aria-haspopup="menu">${ic(due[2], 12)}<span>${F.due ? due[1] : "Due"}</span>${ic("chevron-down", 12)}</button>
+      ${filtered ? `<button class="btn sm ghost" data-a="td-reset">Clear</button>` : ""}
+    </div>`;
+    const row = t => { const pr = prio(t.prio); return `<div class="todo${t.done ? " done" : ""}${selRow(t.id)}" data-a="todo-edit:${t.id}" data-drag="todo:${t.id}" draggable="true"><button class="todo-ck" data-a="todo:${t.id}" role="checkbox" aria-checked="${!!t.done}" title="${t.done ? "Mark as open" : "Mark as done"}">${t.done ? ic("check", 12) : ""}</button><span class="todo-t" data-tt="${t.id}">${esc(t.text)}</span>${pr.id ? `<span class="todo-pr" title="${pr.name}">${ic(pr.icon, 13, pr.color)}</span>` : ""}${t.due ? `<span class="mono" style="color:${!t.done && dayDiff(t.due) < 0 ? "var(--danger)" : "var(--text-tertiary)"}">${t.due}</span>` : ""}<button class="ib sm todo-x" data-a="imenu:todo|${t.id}" title="More">${ic("ellipsis", 13)}</button></div>`; };
+    const search = `<label class="cal-search td-search">${ic("search", 14)}<input id="td-q" placeholder="Filter ToDos" value="${esc(F.q)}" autocomplete="off">${F.q ? `<button class="ib sm" data-a="td-q-clear" title="Clear search">${ic("x", 13)}</button>` : ""}</label>`;
+    return header("ToDos", { lead: ic("list-checks", 16, "var(--text-secondary)"), mid: filtered ? `<span class="td-count mono">${open.length} of ${allOpen.length} open</span>` : "", actions: `${search}<button class="btn sm primary" data-a="newtodo">${ic("plus", 13)}New ToDo</button>` }) +
+      `<div class="scroll"><div class="todos">${bar}
         <div class="todo add">${ic("plus", 14, "var(--text-tertiary)")}<input id="todo-new" placeholder="Add a to-do…" autocomplete="off"></div>
-        ${open.map(row).join("") || `<div class="todo"><span class="todo-t" style="color:var(--text-tertiary)">Nothing left to do</span></div>`}
+        ${open.map(row).join("") || `<div class="todo"><span class="todo-t" style="color:var(--text-tertiary)">${filtered && allOpen.length ? "No open ToDos match this filter" : "Nothing left to do"}</span></div>`}
         ${done.length ? `<div class="label-mono" style="padding:18px 0 6px">Done</div>${done.map(row).join("")}` : ""}
       </div></div>`;
+  }
+  // ticking off on the ToDos page: the box fills, the text is struck through, the row folds away and shows up under Done
+  function todoTickOff(row, t) {
+    if (row.classList.contains("is-checking")) return;
+    const ck = row.querySelector(".todo-ck"), tt = row.querySelector(".todo-t");
+    ck.innerHTML = ic("check", 12); ck.setAttribute("aria-checked", "true");
+    if (tt) tt.innerHTML = `<span class="todo-strike">${tt.innerHTML}</span>`;
+    row.classList.add("is-checking");
+    setTimeout(() => { if (!row.isConnected) return; row.style.height = row.offsetHeight + "px"; void row.offsetHeight; row.classList.add("is-leaving"); }, 420);
+    setTimeout(() => { if (t.done) return; t.done = true; render(); todoArrive(t.id); }, 700);
+  }
+  function todoArrive(id) {
+    const tt = document.querySelector(`.todos [data-tt="${id}"]`), row = tt && tt.closest(".todo");
+    if (row) row.classList.add("is-arrived");
   }
   function viewPinned(parts) {
     if (parts[1] === "calendar") return viewPlan(["plan", "calendar"]);
@@ -1916,6 +1960,9 @@
   const evColor = ev => CAL_COLORS[ev.color] || calCol(calOf(ev.cal));
   const evLocked = ev => !!(calOf(ev.cal) || {}).readonly;
   const evIcon = ev => ev.todo ? ((todo(ev.todo) || {}).done ? "circle-check" : "circle") : ev.type === "focus" ? "headphones" : "";
+  // a done ToDo in the calendar: a filled circle with the tick cut out, easier to spot than the outline
+  const doneMark = size => `<span class="ck-done" style="--s:${size}px">${ic("check", Math.max(7, Math.round(size * .6)))}</span>`;
+  const evMark = (ev, size) => ev.todo && (todo(ev.todo) || {}).done ? doneMark(size) : evIcon(ev) ? ic(evIcon(ev), size) : "";
   const evTitle = ev => esc(ev.title || "(No title)");
   const isBar = o => o.ev.allDay || o.end !== o.date; // all-day and multi-day events sit in the all-day row
   const weekStartOf = d => addD(d, -((d.getDay() - CP().weekStart + 7) % 7));
@@ -2020,13 +2067,13 @@
   /* event pieces */
   function occBlock(x) {
     const o = x.o, ev = o.ev, short = x.e - x.s < 45, icon = evIcon(ev);
-    return `<div class="cal-ev${short ? " short" : ""}${dimCls(o)}" data-occ="${o.key}" style="${evPos(x)};--c:${evColor(ev)}" title="${evTitle(ev)}"><b>${icon ? ic(icon, 11) : ""}${evTitle(ev)}</b><span>${fmtT(ev.start)} – ${fmtT(ev.end)}${ev.loc && !short ? ", " + esc(ev.loc) : ""}</span>${evLocked(ev) ? "" : '<i class="cal-rs"></i>'}</div>`;
+    return `<div class="cal-ev${short ? " short" : ""}${dimCls(o)}" data-occ="${o.key}" style="${evPos(x)};--c:${evColor(ev)}" title="${evTitle(ev)}"><b>${evMark(ev, 11)}${evTitle(ev)}</b><span>${fmtT(ev.start)} – ${fmtT(ev.end)}${ev.loc && !short ? ", " + esc(ev.loc) : ""}</span>${evLocked(ev) ? "" : '<i class="cal-rs"></i>'}</div>`;
   }
   function occChip(o, style = "", bar = false) {
     const ev = o.ev, timed = !ev.allDay && o.end === o.date, icon = evIcon(ev);
-    return `<div class="cal-chip ${bar || !timed ? "cal-bar" : "dot"}${dimCls(o)}" data-occ="${o.key}" style="${style};--c:${evColor(ev)}" title="${evTitle(ev)}">${timed ? `<i class="cal-dot"></i><span class="cal-tm">${fmtT(ev.start)}</span>` : icon ? ic(icon, 11) : ""}<span class="cal-tt">${evTitle(ev)}</span></div>`;
+    return `<div class="cal-chip ${bar || !timed ? "cal-bar" : "dot"}${dimCls(o)}" data-occ="${o.key}" style="${style};--c:${evColor(ev)}" title="${evTitle(ev)}">${timed ? `<i class="cal-dot"></i><span class="cal-tm">${fmtT(ev.start)}</span>` : icon ? evMark(ev, 11) : ""}<span class="cal-tt">${evTitle(ev)}</span></div>`;
   }
-  const taskChip = (t, style = "") => `<div class="cal-chip task${t.done ? " done" : ""}" data-task="${t.id}" style="${style}" title="${esc(t.text)}">${ic(t.done ? "circle-check" : "circle", 12)}<span class="cal-tt">${esc(t.text)}</span></div>`;
+  const taskChip = (t, style = "") => `<div class="cal-chip task${t.done ? " done" : ""}" data-task="${t.id}" style="${style}" title="${esc(t.text)}">${t.done ? doneMark(12) : ic("circle", 12)}<span class="cal-tt">${esc(t.text)}</span></div>`;
   const evPos = x => `top:${x.s / 60 * HOUR}px;height:${(x.e - x.s) / 60 * HOUR - 2}px;left:calc(${x.col / x.ncol * 100}% + 1px);width:calc(${100 / x.ncol}% - 4px)`;
   // overlapping events in one day column share its width side by side
   function layoutDay(list) {
@@ -2106,8 +2153,8 @@
     occs.forEach(o => { const d = o.date < from ? from : o.date; (byDay[d] = byDay[d] || []).push(o); });
     tasks.forEach(x => (byDay[x.date] = byDay[x.date] || []).push(x));
     const when = o => o.ev.allDay ? "All day" : o.end !== o.date ? fmtT(o.ev.start) + " →" : `${fmtT(o.ev.start)} – ${fmtT(o.ev.end)}`;
-    const row = it => it.t ? `<div class="cal-srow" data-task="${it.t.id}"><span class="cal-stime">ToDo</span>${ic(it.t.done ? "circle-check" : "circle", 13, "var(--text-tertiary)")}<span class="cal-stt${it.t.done ? " done" : ""}">${esc(it.t.text)}</span></div>`
-      : `<div class="cal-srow${dimCls(it)}" data-occ="${it.key}" style="--c:${evColor(it.ev)}"><span class="cal-stime">${when(it)}</span><i class="cal-dot"></i><span class="cal-stt">${evIcon(it.ev) ? ic(evIcon(it.ev), 12) + " " : ""}${evTitle(it.ev)}</span>${it.ev.loc ? `<span class="cal-sloc">${esc(it.ev.loc)}</span>` : ""}</div>`;
+    const row = it => it.t ? `<div class="cal-srow" data-task="${it.t.id}"><span class="cal-stime">ToDo</span>${it.t.done ? doneMark(13) : ic("circle", 13, "var(--text-tertiary)")}<span class="cal-stt${it.t.done ? " done" : ""}">${esc(it.t.text)}</span></div>`
+      : `<div class="cal-srow${dimCls(it)}" data-occ="${it.key}" style="--c:${evColor(it.ev)}"><span class="cal-stime">${when(it)}</span><i class="cal-dot"></i><span class="cal-stt">${evIcon(it.ev) ? evMark(it.ev, 12) + " " : ""}${evTitle(it.ev)}</span>${it.ev.loc ? `<span class="cal-sloc">${esc(it.ev.loc)}</span>` : ""}</div>`;
     const body = Object.keys(byDay).sort().map(k => { const d = fromIso(k); return `<div class="cal-sday${k === TODAY_ISO ? " today" : ""}"><button class="cal-sdate" data-a="cal-open:${k}"><span class="dn">${d.getDate()}</span><span class="label-mono">${MONTHS[d.getMonth()]}, ${WEEKDAYS[(d.getDay() + 6) % 7]}${d.getFullYear() !== TODAY.getFullYear() ? " " + d.getFullYear() : ""}</span></button><div class="cal-sitems">${byDay[k].map(row).join("")}</div></div>`; }).join("");
     return `<div class="scroll"><div class="cal-sched">${q ? `<div class="cal-sres label-mono">${occs.length + tasks.length} ${occs.length + tasks.length === 1 ? "result" : "results"} for “${esc(q)}”</div>` : ""}${body || emptyState(q ? "calendar-search" : "calendar", q ? "No matching events" : "Nothing planned", q ? "Titles, places and descriptions are searched." : "Nothing in the next 90 days. Press C to create an event.")}</div></div>`;
   }
@@ -2210,13 +2257,13 @@
   }
   function occPopHtml(o) {
     const ev = o.ev, c = calOf(ev.cal), locked = evLocked(ev), org = ev.org || D.me;
-    const row = (icon, body) => `<div class="cp-row">${ic(icon, 15, "var(--text-tertiary)")}<div>${body}</div></div>`;
+    const row = (icon, body) => `<div class="cp-row">${icon[0] === "<" ? icon : ic(icon, 15, "var(--text-tertiary)")}<div>${body}</div></div>`;
     const people = (ev.guests && ev.guests.length) || ev.org ? [{ name: org, org: true, rsvp: "yes" }].concat(ev.org ? [{ name: D.me, rsvp: ev.rsvp }] : [], (ev.guests || []).filter(g => g.name !== org && g.name !== D.me)) : [];
     const count = ["yes", "maybe", "no"].map(k => [people.filter(p => p.rsvp === k).length, k]).filter(x => x[0]).map(([n, k]) => n + " " + k).concat(people.some(p => !p.rsvp) ? [people.filter(p => !p.rsvp).length + " awaiting"] : []).join(", ");
     const rsvpIc = r => r === "yes" ? ic("check", 12, "var(--success)") : r === "no" ? ic("x", 12, "var(--danger)") : ic("circle-help", 12, "var(--text-tertiary)");
     return `<div class="cp-acts">${locked ? "" : `<button class="ib" data-a="cal-edit:${o.key}" title="Edit event  E">${ic("pencil", 15)}</button><button class="ib" data-a="cal-del:${o.key}" title="Delete event  Del">${ic("trash-2", 15)}</button><button class="ib" data-a="cal-omenu:${o.key}" title="Options">${ic("ellipsis", 15)}</button>`}<button class="ib" data-a="cal-popx" title="Close  Esc">${ic("x", 15)}</button></div>
-      <div class="cp-head"><span class="cp-sw" style="background:${evColor(ev)}"></span><div><div class="cp-t">${evIcon(ev) ? ic(evIcon(ev), 16) : ""}${evTitle(ev)}</div><div class="cp-sub">${occWhen(o)}</div>${ev.rrule ? `<div class="cp-sub">${ic("repeat", 11)} ${repText(ev.rrule, ev.date)}</div>` : ""}</div></div>
-      ${ev.todo && todo(ev.todo) ? row(todo(ev.todo).done ? "circle-check" : "circle", `<div>Time for a ToDo${todo(ev.todo).done ? " · done" : ""}</div><div class="cp-foot cp-left"><button class="btn sm" data-a="cal-task-done:${ev.todo}">${todo(ev.todo).done ? "Mark as open" : "Mark ToDo complete"}</button><button class="btn sm ghost" data-a="go:pin/todos">Open ToDos</button></div>`) : ""}
+      <div class="cp-head"><span class="cp-sw" style="background:${evColor(ev)}"></span><div><div class="cp-t">${evMark(ev, 16)}${evTitle(ev)}</div><div class="cp-sub">${occWhen(o)}</div>${ev.rrule ? `<div class="cp-sub">${ic("repeat", 11)} ${repText(ev.rrule, ev.date)}</div>` : ""}</div></div>
+      ${ev.todo && todo(ev.todo) ? row(todo(ev.todo).done ? doneMark(15) : "circle", `<div>Time for a ToDo${todo(ev.todo).done ? " · done" : ""}</div><div class="cp-foot cp-left"><button class="btn sm" data-a="cal-task-done:${ev.todo}">${todo(ev.todo).done ? "Mark as open" : "Mark ToDo complete"}</button><button class="btn sm ghost" data-a="go:pin/todos">Open ToDos</button></div>`) : ""}
       ${ev.meet ? row("video", `<button class="btn sm primary" data-a="cal-join:${esc(ev.meet)}">Join with Chameleon Meet</button><div class="cp-sub mono">${esc(ev.meet)}</div>`) : ""}
       ${ev.loc ? row("map-pin", esc(ev.loc)) : ""}
       ${people.length ? row("users", `<div>${people.length} guests</div><div class="cp-sub">${count}</div><div class="cp-guests">${people.map(p => `<div class="cp-g">${av(p.name, 20)}<span class="cp-gn">${esc(p.name)}${p.org ? ' <span class="cp-sub">· Organizer</span>' : ""}</span>${rsvpIc(p.rsvp)}</div>`).join("")}</div>`) : ""}
@@ -2228,7 +2275,7 @@
   function taskPopHtml(t) {
     const f = folder(t.folder), pr = prio(t.prio);
     return `<div class="cp-acts"><button class="ib" data-a="cal-task-del:${t.id}" title="Move to trash">${ic("trash-2", 15)}</button><button class="ib" data-a="cal-popx" title="Close  Esc">${ic("x", 15)}</button></div>
-      <div class="cp-head"><span class="cp-sw task">${ic(t.done ? "circle-check" : "circle", 15)}</span><div><div class="cp-t${t.done ? " done" : ""}">${esc(t.text)}</div><div class="cp-sub">${fmtLong(dueIso(t))} · ToDo</div></div></div>
+      <div class="cp-head"><span class="cp-sw task">${t.done ? doneMark(15) : ic("circle", 15)}</span><div><div class="cp-t${t.done ? " done" : ""}">${esc(t.text)}</div><div class="cp-sub">${fmtLong(dueIso(t))} · ToDo</div></div></div>
       ${f ? `<div class="cp-row">${folderIcon(f, 15)}<div>${esc(fpath(f.id).map(p => p.name).join(" / "))}</div></div>` : ""}
       ${pr.id ? `<div class="cp-row">${ic(pr.icon, 15, pr.color)}<div>${pr.name}</div></div>` : ""}
       <div class="cp-foot"><button class="btn sm" data-a="go:pin/todos">Open ToDos</button><button class="btn sm primary" data-a="cal-task-done:${t.id}">${t.done ? "Mark as open" : "Mark complete"}</button></div>`;
@@ -3806,13 +3853,23 @@
       { icon: "maximize-2", label: "Open as full page", run: () => { const id = S.asst.chatId; S.asst.open = false; go(id ? "ai/" + id : "ai/new"); } },
       { icon: "eraser", label: "Clear conversation", run: () => { const c = D.chats.find(x => x.id === S.asst.chatId); if (c) c.log = []; render(); } }, "-",
       { icon: "x", label: "Close", run: () => { S.asst.open = false; render(); } }]),
-    todo: (v) => { const t = todo(v); if (t) { t.done = !t.done; render(); } },
+    todo: (v, el) => {
+      const t = todo(v), row = t && !t.done && el && el.closest(".todos .todo");
+      if (!t) return;
+      if (row && !matchMedia("(prefers-reduced-motion: reduce)").matches) { todoTickOff(row, t); return; }
+      t.done = !t.done; render(); todoArrive(t.id);
+    },
     "todo-del": (v) => { trashItem("todo", v); render(); },
     "rev-open": (v) => openRev(v),
     "ibx-type": (v) => { const F = ibxFilter(); F.types[v] = !F.types[v]; ibxSet(); },
     "ibx-folder": (v, el) => ibxFolderMenu(el),
+    "td-prio": v => { const F = todoFilter(), p = +v; F.prio = F.prio.includes(p) ? F.prio.filter(x => x !== p) : [...F.prio, p]; todoFSet(); },
+    "td-folder": (v, el) => { const F = todoFilter(); folderPickMenu(el, F.folder, id => { F.folder = id; todoFSet(); }); },
+    "td-due": (v, el) => { const F = todoFilter(), item = ([k, l, i]) => ({ icon: i, label: l, check: F.due === k, run: () => { F.due = k; todoFSet(); } }); openMenu(el, [item(TD_DUE[0]), "-", ...TD_DUE.slice(1).map(item)]); },
+    "td-reset": () => { Object.assign(todoFilter(), { prio: [], folder: "", due: "", q: "" }); todoFSet(); },
+    "td-q-clear": () => { todoFilter().q = ""; render(); const q = document.getElementById("td-q"); if (q) q.focus(); },
     "ibx-order": (v) => { ibxFilter().order = v; ibxSet(); },
-    "ibx-sortmenu": (v, el) => { const F = ibxFilter(); openMenu(el, [{ head: "Sort by" }, ...IBX_ORDERS.map(([k, l]) => ({ icon: { time: "clock", type: "shapes", folder: "folder", prio: "signal-high" }[k], label: l, check: F.order === k, run: () => { F.order = k; ibxSet(); } }))]); },
+    "ibx-sortmenu": (v, el) => { const F = ibxFilter(); openMenu(el, [{ head: "Sort by" }, ...IBX_ORDERS.map(([k, l]) => ({ icon: { time: "clock", type: "shapes", folder: "folder", prio: "circle-arrow-up" }[k], label: l, check: F.order === k, run: () => { F.order = k; ibxSet(); } }))]); },
     "ibx-reset": () => { const F = ibxFilter(); F.types = Object.fromEntries(IBX_KINDS.map(([k]) => [k, true])); F.folder = ""; ibxSet(); },
     "rev-done": (v) => revDone(v),
     "rev-later": (v) => openReschedule(v),
@@ -4096,7 +4153,9 @@
     if (e.target.id === "asst-prompt" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); askPanel(e.target.value); return; }
     if (e.target.id === "dtitle" && e.key === "Enter") { e.preventDefault(); submitCreate(); return; }
     if (e.target.id === "todo-new" && e.key === "Enter" && e.target.value.trim()) {
-      D.todos.unshift({ id: uid("t"), text: e.target.value.trim(), prio: 0, folder: null }); render();
+      const F = todoFilter(), t = { id: uid("t"), text: e.target.value.trim(), prio: F.prio.length === 1 ? F.prio[0] : 0, folder: F.folder && F.folder !== "none" ? F.folder : null };
+      D.todos.unshift(t); render();
+      if (!todoMatch()(t)) toast("ToDo added · the filter hides it");
       const inp = document.getElementById("todo-new"); inp && inp.focus(); return;
     }
     if (!typing && !layer && fxKey(e)) { e.preventDefault(); return; }
@@ -4141,6 +4200,11 @@
   setTimeout(tmAwayCheck);
   // the timer's note saves as it is typed; Enter starts the timer
   document.addEventListener("input", e => { if (e.target.id === "tm-q") { D.timer.note = e.target.value; save(); } });
+  document.addEventListener("input", e => {
+    if (e.target.id !== "td-q") return;
+    const pos = e.target.selectionStart; todoFilter().q = e.target.value; render();
+    const q = document.getElementById("td-q"); if (q) { q.focus(); q.setSelectionRange(pos, pos); }
+  });
   document.addEventListener("keydown", e => { if ((e.target.id === "tg-h" || e.target.id === "tg-m") && e.key === "Enter") { e.preventDefault(); A["dur-save"](); } });
   document.addEventListener("keydown", e => { if (e.target.id === "tm-q" && e.key === "Enter") { e.preventDefault(); if (D.timer.running) e.target.blur(); else tmStart(); } });
 

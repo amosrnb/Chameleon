@@ -10,10 +10,10 @@ window.DATA = {
   },
   priorities: [
     { id: 0, name: "No priority", icon: "ellipsis", color: "var(--text-tertiary)" },
-    { id: 1, name: "Urgent", icon: "circle-alert", color: "var(--text-primary)" },
-    { id: 2, name: "High", icon: "signal-high", color: "var(--text-secondary)" },
-    { id: 3, name: "Medium", icon: "signal-medium", color: "var(--text-secondary)" },
-    { id: 4, name: "Low", icon: "signal-low", color: "var(--text-tertiary)" },
+    { id: 1, name: "Urgent", icon: "circle-alert", color: "var(--prio-urgent)" },
+    { id: 2, name: "High", icon: "circle-arrow-up", color: "var(--prio-high)" },
+    { id: 3, name: "Medium", icon: "circle-minus", color: "var(--prio-medium)" },
+    { id: 4, name: "Low", icon: "circle-arrow-down", color: "var(--prio-low)" },
   ],
   labels: {
     Accessibility: "var(--blue-500)", Editor: "var(--green-500)", Design: "var(--violet-500)",
