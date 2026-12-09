@@ -15,11 +15,8 @@ window.DATA = {
     { id: 3, name: "Medium", icon: "circle-minus", color: "var(--prio-medium)" },
     { id: 4, name: "Low", icon: "circle-arrow-down", color: "var(--prio-low)" },
   ],
-  labels: {
-    Accessibility: "var(--blue-500)", Editor: "var(--green-500)", Design: "var(--violet-500)",
-    Enhancement: "var(--violet-500)", Integrations: "var(--amber-500)", Bug: "var(--red-500)",
-    Mobile: "var(--blue-500)", AI: "var(--green-500)",
-  },
+  // tags: one list for every element, { name, color }; an element keeps the names in `tags`
+  tags: [],
   // spaces, one per area of life: { id, name, icon, color }; empty = the app makes a first one that holds everything
   // top-level folders and elements without a folder carry `space`, everything else takes it from its folder
   spaces: [],

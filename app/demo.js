@@ -62,9 +62,9 @@ window.DEMO = {
       { id: "demo-s1", text: "Exam: bring calculator and ID", color: "amber", updated: "1d", folder: "demo-bio" },
     ],
     notes: [
-      { id: "demo-n1", title: "Mitosis in short", body: "Prophase: chromosomes condense.\nMetaphase: they line up in the middle.\nAnaphase: the chromatids separate.\nTelophase: two nuclei form.", labels: [], updated: "2d", folder: "demo-bio" },
-      { id: "demo-n3", title: "Exam topics", body: "The exam covers cell biology, cell division and genetics.\n\nLab work counts for about a fifth of the points.", labels: [], updated: "3d", folder: "demo-bio" },
-      { id: "demo-n2", title: "Questions for office hours", body: "How much of the lab work is in the exam?\nDo we need the full Krebs cycle?", labels: [], updated: "1d", folder: "demo-bio" },
+      { id: "demo-n1", title: "Mitosis in short", body: "Prophase: chromosomes condense.\nMetaphase: they line up in the middle.\nAnaphase: the chromatids separate.\nTelophase: two nuclei form.", updated: "2d", folder: "demo-bio" },
+      { id: "demo-n3", title: "Exam topics", body: "The exam covers cell biology, cell division and genetics.\n\nLab work counts for about a fifth of the points.", updated: "3d", folder: "demo-bio" },
+      { id: "demo-n2", title: "Questions for office hours", body: "How much of the lab work is in the exam?\nDo we need the full Krebs cycle?", updated: "1d", folder: "demo-bio" },
     ],
     canvases: [
       { id: "demo-b1", name: "Cell overview", updated: "3d", folder: "demo-bio", items: [

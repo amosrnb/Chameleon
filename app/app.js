@@ -22,14 +22,14 @@
   const GOAL_HS = [{ id: "now", name: "Now", sub: "This quarter" }, { id: "next", name: "Next", sub: "Next quarter" }, { id: "later", name: "Later", sub: "6–12 months" }];
   if (D.hzPages) {
     D.horizons.forEach(g => { const p = D.hzPages.find(x => x.id === g.page) || D.hzPages[0], i = p ? p.cols.findIndex(c => c.id === g.h) : -1; if (i >= 0) g.h = GOAL_HS[Math.min(i, 2)].id; });
-    (D.hzRefs || []).filter(r => r.t === "box" && (r.text || "").trim()).forEach(r => { const lines = r.text.trim().split("\n"); D.notes.unshift({ id: r.id, title: lines[0].trim(), body: lines.slice(1).join("\n").trim(), labels: [], updated: "now", folder: r.folder || null }); });
+    (D.hzRefs || []).filter(r => r.t === "box" && (r.text || "").trim()).forEach(r => { const lines = r.text.trim().split("\n"); D.notes.unshift({ id: r.id, title: lines[0].trim(), body: lines.slice(1).join("\n").trim(), updated: "now", folder: r.folder || null }); });
     D.trash = D.trash.filter(e => e.type !== "hzpage");
     delete D.hzPages; delete D.hzRefs;
   }
   D.horizons.forEach(g => { if (!D.boards && !GOAL_HS.some(c => c.id === g.h)) g.h = "now"; if (!["on", "risk", "off", "idea"].includes(g.conf)) g.conf = "idea"; if (!g.steps) g.steps = []; delete g.page; });
   D.trash.forEach(e => { if (e.type === "goal") delete e.item.page; });
   // Learn pages are gone: what older saves hold in them becomes notes, also in the trash
-  const pageToNote = p => ({ id: p.id, title: p.title === "Untitled" ? "" : p.title, body: p.body.join("\n\n").trim(), labels: [], updated: "now", folder: p.folder || null, starred: p.starred });
+  const pageToNote = p => ({ id: p.id, title: p.title === "Untitled" ? "" : p.title, body: p.body.join("\n\n").trim(), updated: "now", folder: p.folder || null, starred: p.starred });
   (D.pages || []).forEach(p => D.notes.push(pageToNote(p))); delete D.pages;
   D.trash.filter(e => e.type === "page").forEach(e => { e.type = "note"; e.item = pageToNote(e.item); });
   // phases are gone as well: multi-day events do the same job
@@ -55,7 +55,7 @@
   const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => store.set("data", D), 150); };
 
   /* ---------- state ---------- */
-  const LAST_DEFAULT = { plan: "plan/timelines", work: "work/notes", wiki: "wiki/flashcards", files: "files/all", ai: "ai/new", settings: "settings/general" };
+  const LAST_DEFAULT = { plan: "plan/timelines", work: "work/notes", wiki: "wiki/flashcards", files: "files/all", ai: "ai/home", settings: "settings/general" };
   const S = {
     route: firstSpaces ? "start" : store.get("route", "start"),
     space: firstSpaces ? null : store.get("space", null), // the open space; null = Start, which covers every space at once
@@ -74,6 +74,7 @@
     prefs: { notifications: true, digest: false, autoAssign: true, publicLinks: false },
     chatSeq: 3,
     study: { deck: null, i: 0, flipped: false, good: 0 }, // flashcard session
+    dkEdit: null, // the card being written on a deck page: its id, or "new:" + deck id
     practice: null, // current practice round
     dump: { deck: null, text: "", result: null }, // brain dump session
     summary: null, // source shown on the tutor summary page
@@ -116,6 +117,7 @@
     todo: { fam: "plan", label: "ToDo", plural: "ToDos", icon: x => x.done ? "circle-check" : "circle", list: () => D.todos, name: x => x.text, route: () => "pin/todos" },
     event: { fam: "plan", label: "Event", plural: "Events", icon: x => x.type === "focus" ? "headphones" : "calendar", list: () => D.events, name: x => x.title || "(No title)", route: () => "pin/calendar" },
     goal: { fam: "plan", label: "Goal", plural: "Goals", icon: () => "goal", list: () => D.horizons, name: x => x.title, route: x => { const p = goalPlace(x); return p ? "plan/boards/" + p.b.id : "plan/boards"; } },
+    board: { fam: "plan", label: "Board", plural: "Boards", icon: () => "square-kanban", list: () => D.boards || [], name: x => x.name || "Untitled board", route: x => "plan/boards/" + x.id },
     note: { fam: "content", label: "Note", plural: "Notes", icon: () => "file-text", list: () => D.notes, name: x => x.title || (x.body || "").split("\n")[0].slice(0, 48) || "Untitled", route: x => "work/notes/" + x.id },
     sticky: { fam: "content", label: "Sticky", plural: "Stickies", icon: () => "sticky-note", list: () => D.stickies, name: x => (x.text || "").split("\n")[0].slice(0, 48) || "Empty sticky", route: x => "work/stickies/" + x.id },
     canvas: { fam: "content", label: "Canvas", plural: "Canvases", icon: () => "layout-dashboard", list: () => D.canvases, name: x => x.name, route: x => "work/canvas/" + x.id },
@@ -124,6 +126,33 @@
     chat: { fam: "content", label: "Chat", plural: "Chats", icon: () => "message-square", list: () => D.chats, name: x => x.title, route: x => "ai/" + x.id },
   };
   const TYPE_KEYS = Object.keys(TYPES);
+  /* tags: one list for every element (ToDos, events, notes, goals, decks, files, tracked time …); an element keeps the names in `tags`.
+     Notes had labels of their own: the ones in use became tags */
+  const TAG_COLORS = ["var(--blue-500)", "var(--green-500)", "var(--violet-500)", "var(--amber-500)", "var(--red-500)", "var(--ice-300)", "var(--copper-300)", "var(--kestrel-600)"];
+  const TAG_COLOR_NAMES = ["Blue", "Green", "Violet", "Amber", "Red", "Ice", "Copper", "Graphite"];
+  if (!Array.isArray(D.tags)) { const used = new Set(D.notes.flatMap(n => n.labels || [])); D.tags = Object.entries(D.labels || {}).filter(([n]) => used.has(n)).map(([name, color]) => ({ name, color })); }
+  D.notes.forEach(n => { if (n.labels) { if (n.labels.length) n.tags = [...new Set((n.tags || []).concat(n.labels))]; delete n.labels; } });
+  delete D.labels;
+  const tagKey = s => String(s || "").trim().replace(/^#+/, "").replace(/\s+/g, "-").replace(/[^\p{L}\p{N}_-]/gu, "").slice(0, 40);
+  const tagFind = n => D.tags.find(t => t.name.toLowerCase() === String(n).toLowerCase());
+  const tagColor = n => (tagFind(n) || {}).color || "var(--text-tertiary)";
+  // a name into the list (a new one takes the next colour); returns the name as the list spells it
+  function tagEnsure(n) { n = tagKey(n); if (!n) return null; const t = tagFind(n); if (t) return t.name; D.tags.push({ name: n, color: TAG_COLORS[D.tags.length % TAG_COLORS.length] }); return n; }
+  const tagHolders = () => TYPE_KEYS.flatMap(t => TYPES[t].list() || []).concat(D.timeLog || []);
+  const tagUses = n => tagHolders().filter(x => (x.tags || []).includes(n)).length;
+  const tagsSet = (x, tags) => { if (tags.length) x.tags = tags; else delete x.tags; };
+  // rename everywhere; onto a name that is taken, the two become one. Returns [new name, merged] or null
+  function tagRename(old, name) {
+    name = tagKey(name); const t = D.tags.find(x => x.name === old); if (!t || !name || name === old) return null;
+    const other = D.tags.find(x => x !== t && x.name.toLowerCase() === name.toLowerCase()), to = other ? other.name : name;
+    if (other) D.tags.splice(D.tags.indexOf(t), 1); else t.name = name;
+    tagHolders().forEach(x => { if ((x.tags || []).includes(old)) x.tags = [...new Set(x.tags.map(n => n === old ? to : n))]; });
+    return [to, !!other];
+  }
+  // a tag leaves the list and every element; the elements stay
+  function tagDelete(n) { tagHolders().forEach(x => { if ((x.tags || []).includes(n)) tagsSet(x, x.tags.filter(k => k !== n)); }); D.tags = D.tags.filter(t => t.name !== n); }
+  const tagDots = tags => tags.map(n => `<span class="tg-i"><span class="dot" style="background:${tagColor(n)}"></span>${esc(n)}</span>`).join("");
+  const tagChip = (act, tags = []) => `<span class="chip tg-chip${tags.length ? "" : " is-empty"}" data-a="${act}" title="Tags">${ic("tag", 13)}${tags.length ? tagDots(tags) : "Tags"}</span>`;
   const find = (t, id) => TYPES[t] && TYPES[t].list().find(x => x.id === id);
   const todo = id => find("todo", id);
   const allItems = () => TYPE_KEYS.flatMap(t => TYPES[t].list().map(x => ({ t, x })));
@@ -179,8 +208,8 @@
   const modHere = m => S.space ? modOn(S.space, m) : D.spaces.some(s => s.mods.includes(m)); // on Start: in any space
   const tplOf = mods => SPACE_TPLS.find(t => t.mods.length === mods.length && t.mods.every(m => mods.includes(m)));
   // the module of a page, an element type and a data list (none: the core)
-  const routeMod = r => { const [p, a] = r.split("/"); return p === "wiki" ? "learn" : p === "ai" || (p === "files" && a === "kb") ? "ai" : p === "work" && a === "canvas" ? "canvas" : p === "plan" ? { timelines: "projects", roadmap: "projects", goals: "boards", boards: "boards", time: "time" }[a || "timelines"] || null : null; };
-  const TYPE_MOD = { goal: "boards", deck: "learn", canvas: "canvas", chat: "ai" };
+  const routeMod = r => { const [p, a] = r.split("/"); return p === "wiki" ? "learn" : (p === "ai" && a !== "home") || (p === "files" && a === "kb") ? "ai" : p === "work" && a === "canvas" ? "canvas" : p === "plan" ? { timelines: "projects", roadmap: "projects", goals: "boards", boards: "boards", time: "time" }[a || "timelines"] || null : null; };
+  const TYPE_MOD = { goal: "boards", board: "boards", deck: "learn", canvas: "canvas", chat: "ai" };
   const LIST_MOD = { horizons: "boards", boards: "boards", decks: "learn", canvases: "canvas", chats: "ai", timeLog: "time" };
   // keep `space` right on everything before each render: a folder follows its top folder, an element its folder, a ToDo's time block
   // its ToDo, tracked time what it was tracked on; whatever has none yet was just made, so it belongs to the open space
@@ -235,7 +264,7 @@
   /* ---------- pages: every page the sidebar can show ---------- */
   // area = where it sits on the rail; mod = the module it needs; kids = its sub-pages; D.nav keeps what is pinned to the top,
   // what is hidden and the order in each group (the same for every space; a page whose module is off is left out there)
-  const AREAS = [["plan", "route", "Plan"], ["work", "kanban", "Work"], ["wiki", "notebook-text", "Learn"], ["files", "folder-open", "Files"]];
+  const AREAS = [["plan", "route", "Plan"], ["work", "kanban", "Work"], ["wiki", "notebook-text", "Learn"], ["files", "folder-open", "Files"], ["ai", "sparkles", "AI"]];
   const PAGES = [
     { k: "inbox", area: "plan", r: "pin/inbox", icon: "inbox", label: "Inbox", count: () => ibxOverdue().length },
     { k: "calendar", area: "plan", r: "pin/calendar", icon: "calendar", label: "Calendar" },
@@ -260,6 +289,7 @@
     { k: "recent", area: "files", r: "files/recent", icon: "clock", label: "Recent" },
     { k: "starred", area: "files", r: "files/starred", icon: "star", label: "Starred" },
     { k: "trash", area: "files", r: "files/trash", icon: "trash-2", label: "Trash", count: () => D.trash.length },
+    { k: "ai", area: "ai", r: "ai/home", icon: "sparkles", label: "AI" },
   ];
   const NAV_DEFAULT = () => ({ pinned: ["inbox", "calendar", "todos"], hidden: [], order: {} });
   D.nav = Object.assign(NAV_DEFAULT(), D.nav);
@@ -340,7 +370,7 @@
     return `<div class="sb-titlebar"><span class="sb-name">${name}</span><button class="ib" data-a="collapse" title="${S.collapsed ? "Keep the sidebar open" : "Collapse sidebar"}  [">${ic("panel-left")}</button></div>
       <div class="sb-top"><div class="sb-tools">
         <button class="ib" data-a="palette" title="Search  ${MOD}+S">${ic("search")}</button>
-        <button class="ib compose" data-a="qc" title="New  C">${ic("square-pen")}</button>
+        <button class="ib compose" data-a="qc" title="New  ${MOD}+C">${ic("square-pen")}</button>
       </div><div class="sb-group pinned" data-navgrp="pinned">${pinnedPages().map(navRow).join("")}</div></div>
       ${list.length ? `<div class="sb-group" data-navgrp="${a}">${list.map(navRow).join("")}</div>` : ""}
       ${section("folders", "Folders", folderForest(), FOLDERS_SEC_ACT, "files/folders")}
@@ -362,12 +392,20 @@
     const s = (id, icon, label) => nav("settings/" + id, icon, label);
     return `<div class="sb-head"><button class="nav back" data-a="back">${ic("chevron-left")}<span class="lbl">Back to app</span></button></div>
       <div class="ws-card"><span class="ws-logo">${D.workspace.initial}</span><div class="meta"><div class="name">${esc(D.workspace.name)}</div><div class="role">Owner</div></div><span class="badge">${D.workspace.plan}</span></div>
-      ${section("adm", "Workspace", s("general", "building-2", "General") + s("members", "users", "Members") + s("billing", "credit-card", "Billing and plans") + s("imports", "download", "Imports") + s("exports", "upload", "Exports"))}
+      ${section("adm", "Workspace", s("general", "building-2", "General") + s("tags", "tag", "Tags") + s("members", "users", "Members") + s("billing", "credit-card", "Billing and plans") + s("imports", "download", "Imports") + s("exports", "upload", "Exports"))}
       ${section("spc", "Spaces", D.spaces.map(sp => nav("settings/space/" + sp.id, "", sp.name, { lead: spaceTile(sp, 16) })).join("") + `<button class="nav" data-a="space-new">${ic("plus", 16, "var(--text-tertiary)")}<span class="lbl">New space</span></button>`)}
       ${section("acct", "Account", s("profile", "user-round", "Profile") + s("preferences", "palette", "Preferences") + s("sidebar", "sliders-horizontal", "Sidebar"))}
       ${sbFoot()}`;
   }
   // Settings › Sidebar: every page by group, to pin, hide and order
+  // Settings › Tags: the one list. Rename in place (onto a taken name the two merge), pick a colour, see how often each is used, delete
+  function tagSettings() {
+    const rows = D.tags.map(t => { const n = tagUses(t.name); return `<div class="box-row tg-row"><button class="tg-col" data-a="tag-color:${esc(t.name)}" title="Colour" aria-label="Colour of ${esc(t.name)}"><span class="dot" style="background:${t.color}"></span></button>
+      <input class="input tg-name" data-tag="${esc(t.name)}" value="${esc(t.name)}" aria-label="Tag name" autocomplete="off" spellcheck="false"><span class="tg-uses">${n ? n + (n === 1 ? " element" : " elements") : "Not used"}</span>
+      <button class="ib sm" data-a="tag-del:${esc(t.name)}" title="Delete tag" aria-label="Delete ${esc(t.name)}">${ic("trash-2", 14)}</button></div>`; }).join("");
+    return `<h1>Tags</h1><p class="desc">One list for everything: ToDos, events, notes, goals, decks, files and tracked time. Add tags when you create or edit something, or type #name in time tracking.</p>
+      <div class="box">${rows}<div class="box-row tg-row tg-add"><span class="tg-col">${ic("plus", 14, "var(--text-tertiary)")}</span><input class="input tg-name" id="tag-new" placeholder="New tag, then Enter" autocomplete="off" spellcheck="false"></div></div>`;
+  }
   function navSettings() {
     const row = p => { const pin = D.nav.pinned.includes(p.k), hid = D.nav.hidden.includes(p.k), m = p.mod && MODULES.find(x => x.id === p.mod), where = AREAS.find(a => a[0] === p.area)[2];
       return `<div class="box-row nv-row${hid ? " off" : ""}"><div class="l"><b>${ic(p.icon, 14)} ${p.label}</b><span>${pin ? "From " + where : ""}${pin && m ? " · " : ""}${m ? m.name + " module" + (pageOn(p) ? "" : " · off in this space") : ""}</span></div>
@@ -410,6 +448,7 @@
     if (t === "goal") return x.target ? esc(goalWhen(x)) : x.conf !== "idea" ? goalSt(x)[1] : "";
     if (t === "event") return fmtShort(x.date) + (x.endDate ? " – " + fmtShort(x.endDate) : "");
     if (t === "deck") return x.cards.length + " cards";
+    if (t === "board") { const n = x.cards.filter(cardLive).length; return n + (n === 1 ? " card" : " cards"); }
     if (t === "canvas") return x.items.length + " items";
     if (t === "file") return x.size;
     if (t === "chat") return x.log.length ? Math.ceil(x.log.length / 2) + " messages" : "Empty";
@@ -420,7 +459,7 @@
     if (t === "todo") { const p = prio(x.prio); return p.id ? `<span style="display:inline-flex;align-items:center;gap:5px">${ic(p.icon, 12, p.color)}${p.name}</span>` : ""; }
     if (t === "goal") { const p = goalPct(x); return [x.conf !== "idea" ? goalSt(x)[1] : "", p != null ? p + "%" : ""].filter(Boolean).join(" · "); }
     if (t === "event") return (x.allDay ? "All day" : fmtT(x.start) + " – " + fmtT(x.end)) + (x.rrule ? " · repeats" : "");
-    if (t === "note") return esc((x.labels || []).join(", "));
+    if (t === "note") return esc((x.tags || []).join(", "));
     if (t === "deck") { const n = x.cards.filter(c => !c.known).length; return n ? n + " to learn" : "Mastered"; }
     if (t === "file") return esc(x.owner || "");
     return TYPES[t].label;
@@ -914,65 +953,995 @@
   // Notes: overview of all notes as cards; a single note opens full width (no list column)
   function viewNotes(id) {
     const note = id && D.notes.find(n => n.id === id);
-    const newBtn = `<button class="btn sm primary" data-a="note-add">${ic("plus", 13)}New note</button>`;
     const ago = u => u === "now" ? "just now" : u + " ago";
     if (!note) { // collection overview: title block + table of notes
-      const list = S.notesLabel ? D.notes.filter(n => (n.labels || []).includes(S.notesLabel)) : D.notes;
+      const list = S.notesLabel ? D.notes.filter(n => (n.tags || []).includes(S.notesLabel)) : D.notes;
       const words = n => (n.body.trim() ? n.body.trim().split(/\s+/).length : 0);
-      const labels = n => (n.labels || []).length
-        ? n.labels.map(l => `<span class="dot" style="background:${D.labels[l]}"></span>${esc(l)}`).join('<span style="color:var(--text-tertiary)">,</span> ')
-        : `${ic("tag", 13)}Select labels`;
+      const labels = n => (n.tags || []).length ? tagDots(n.tags) : `${ic("tag", 13)}Add tags`;
       const rows = list.map(n => `<div class="coll-row" data-a="go:work/notes/${n.id}" data-drag="note:${n.id}" draggable="true">
           <span class="coll-name">${ic("file-text", 16, "var(--text-secondary)")}<span>${esc(n.title || "Untitled")}</span>${n.starred ? ic("star", 12, "var(--hl)") : ""}</span>
           <span>${folderChip("note", n)}</span>
           <span class="mono">${words(n)}</span>
-          <span><span class="chip${(n.labels || []).length ? "" : " is-empty"}" data-a="note-labels:${n.id}">${labels(n)}</span></span>
+          <span><span class="chip tg-chip${(n.tags || []).length ? "" : " is-empty"}" data-a="note-labels:${n.id}">${labels(n)}</span></span>
           <span style="color:var(--text-secondary)">${ago(n.updated)}</span>
           <button class="ib sm" data-a="imenu:note|${n.id}" title="More">${ic("ellipsis", 14)}</button></div>`).join("");
       return header("Notes", { lead: ic("notebook-pen", 16, "var(--text-secondary)"), actions: `<button class="ib" data-a="palette" title="Search  ${MOD}+S">${ic("search")}</button><button class="ib" data-a="notes-more" title="More">${ic("ellipsis")}</button>` }) +
         `<div class="scroll"><div class="coll">
-          <div class="coll-head"><span class="coll-icon">${ic("notebook-pen", 24)}</span><h1>Notes</h1><span class="chip" style="cursor:default">${ic("lock", 12)}Private</span><span class="spacer"></span>
+          <div class="coll-head"><span class="coll-icon">${ic("notebook-pen", 24)}</span><h1>Notes</h1><span class="spacer"></span>
             <span class="split-btn"><button class="btn primary" data-a="note-add">New note</button><button class="btn primary" data-a="note-new-menu" title="More ways to create">${ic("chevron-down", 14)}</button></span>
-            <button class="ib coll-filter${S.notesLabel ? " on" : ""}" data-a="notes-filter" title="Filter by label">${ic("list-filter")}</button></div>
-          <p class="coll-desc">Your personal notes. Only you can see this collection${S.notesLabel ? ` · filtered by <b>${esc(S.notesLabel)}</b>` : ""}.</p>
-          ${list.length ? `<div class="coll-table"><div class="coll-row head"><span>Page name</span><span>Folder</span><span>Words</span><span>Labels</span><span>Last activity</span><span></span></div>${rows}</div>`
-            : emptyState("notebook-pen", S.notesLabel ? "No notes with this label" : "No notes yet", S.notesLabel ? "Clear the filter to see all notes." : "Notes are quick, private documents. Capture an idea before it becomes a work item.", `<button class="btn primary" data-a="${S.notesLabel ? "notes-clear" : "note-add"}">${S.notesLabel ? "Clear filter" : "New note"}</button>`)}
+            <button class="ib coll-filter${S.notesLabel ? " on" : ""}" data-a="notes-filter" title="Filter by tag">${ic("list-filter")}</button></div>
+          ${S.notesLabel ? `<p class="coll-desc">Filtered by <b>#${esc(S.notesLabel)}</b></p>` : ""}
+          ${list.length ? `<div class="coll-table"><div class="coll-row head"><span>Page name</span><span>Folder</span><span>Words</span><span>Tags</span><span>Last activity</span><span></span></div>${rows}</div>`
+            : emptyState("notebook-pen", S.notesLabel ? "No notes with this tag" : "No notes yet", S.notesLabel ? "Clear the filter to see all notes." : "Notes are quick, private documents. Capture an idea before it becomes a work item.", `<button class="btn primary" data-a="${S.notesLabel ? "notes-clear" : "note-add"}">${S.notesLabel ? "Clear filter" : "New note"}</button>`)}
         </div></div>`;
     }
     return header(`<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:work/notes">Notes</span> <span class="crumb-sep">›</span> <span data-note-title="${note.id}">${esc(note.title || "Untitled")}</span>`, { lead: ic("notebook-pen", 16, "var(--text-secondary)"),
-      actions: `${folderChip("note", note)}<button class="ib" data-a="star:note|${note.id}" title="${note.starred ? "Unstar" : "Star"}">${ic("star", 16, note.starred ? "var(--hl)" : "")}</button><button class="ib" data-a="note-del:${note.id}" title="Move to trash">${ic("trash-2")}</button>${newBtn}` }) +
-      `<div class="scroll"><div class="doc"><h1 class="editable" contenteditable="true" data-edit="note-title:${note.id}" data-ph="Untitled">${esc(note.title)}</h1><div class="label-mono" style="margin:6px 0 18px">Edited ${note.updated === "now" ? "just now" : note.updated + " ago"}</div>
-        <p class="editable note-body" contenteditable="true" data-edit="note-body:${note.id}" data-ph="Start writing…">${esc(note.body)}</p></div></div>`;
+      actions: `${folderChip("note", note)}<button class="ib" data-a="note-set:${note.id}" title="Page settings">${ic("settings-2")}</button>` }) +
+      `<div class="scroll"><div class="doc"><h1 class="editable" contenteditable="true" data-edit="note-title:${note.id}" data-ph="Untitled">${esc(note.title)}</h1><div class="label-mono" style="margin:6px 0 18px">Edited ${note.updated === "now" ? "just now" : note.updated + " ago"}<span data-learn-meta="${note.id}">${learnMeta(note)}</span></div>
+        <div class="nb note-body" contenteditable="true" data-nb="${note.id}" spellcheck="true" aria-label="Note text"></div></div></div>`;
   }
+  /* ---------- Notes: the page editor ----------
+     A note is one rich text page. "/" opens the block menu (type on to search, arrows and Enter pick, Esc closes); selected
+     text gets a format bar. The page is kept as clean HTML in note.html; note.body keeps its plain text (search, word counts,
+     the tutor). Media, embeds, code, formulas and comments are blocks of their own ("atoms": div.nb-w with data-*): only
+     their attributes are stored, they are drawn when the page opens. Uploads live in IndexedDB (cham-blobs), not in the data */
+  try { document.execCommand("defaultParagraphSeparator", false, "p"); } catch (e) { /* older engines keep divs */ }
+  const nbIdb = (() => { let p = null; return () => p || (p = new Promise((ok, no) => { const r = indexedDB.open("cham-blobs", 1); r.onupgradeneeded = () => r.result.createObjectStore("b"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); })); })();
+  const nbBlobPut = (id, file) => nbIdb().then(db => new Promise((ok, no) => { const t = db.transaction("b", "readwrite"); t.objectStore("b").put(file, id); t.oncomplete = () => ok(id); t.onerror = () => no(t.error); }));
+  const nbBlobUrls = {};
+  const nbBlobUrl = id => !id ? Promise.resolve(null) : nbBlobUrls[id] ? Promise.resolve(nbBlobUrls[id]) : nbIdb().then(db => new Promise(ok => { const r = db.transaction("b").objectStore("b").get(id); r.onsuccess = () => ok(r.result ? (nbBlobUrls[id] = URL.createObjectURL(r.result)) : null); r.onerror = () => ok(null); })).catch(() => null);
+
+  /* code blocks: languages and a small highlighter (comments, strings, numbers, keywords, calls, types) */
+  const NB_LANGS = ["Plain text", "JavaScript", "TypeScript", "Python", "Java", "C#", "C++", "C", "Go", "Rust", "PHP", "Ruby", "Kotlin", "Swift", "HTML", "CSS", "SQL", "Bash", "PowerShell", "JSON", "YAML", "XML", "Markdown", "LaTeX"];
+  const NB_LANG_KW = { "Plain text": "text plain txt", JavaScript: "js javascript node", TypeScript: "ts typescript", Python: "py python", "C#": "cs csharp", "C++": "cpp", C: "c", Go: "go golang", Rust: "rs rust", PHP: "php", Ruby: "rb ruby", Kotlin: "kt kotlin", Swift: "swift", HTML: "html", CSS: "css", SQL: "sql", Bash: "bash sh shell", PowerShell: "ps1 powershell pwsh", JSON: "json", YAML: "yml yaml", XML: "xml", Markdown: "md markdown", LaTeX: "tex latex" };
+  const NB_HL = (() => {
+    const dq = /"(?:\\.|[^"\\\n])*"/, sq = /'(?:\\.|[^'\\\n])*'/, bt = /`(?:\\.|[^`\\])*`/, slc = /\/\/[^\n]*/, blc = /\/\*[\s\S]*?\*\//, hash = /#[^\n]*/;
+    const CC = [[slc, "c"], [blc, "c"]], S2 = [[dq, "s"], [sq, "s"]];
+    const JS = "await break case catch class const continue debugger default delete do else export extends false finally for from function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while with yield async get set";
+    const L = (rules, kw = "", o = {}) => Object.assign({ rules, kw }, o);
+    return {
+      JavaScript: L([...CC, ...S2, [bt, "s"]], JS),
+      TypeScript: L([...CC, ...S2, [bt, "s"]], JS + " interface type enum implements private public protected readonly abstract declare namespace as keyof any number string boolean never unknown"),
+      Python: L([[hash, "c"], [/"""[\s\S]*?"""|'''[\s\S]*?'''/, "s"], ...S2, [/@[\w.]+/, "t"]], "and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield self"),
+      Java: L([...CC, ...S2, [/@\w+/, "t"]], "abstract boolean break byte case catch char class const continue default do double else enum extends final finally float for if implements import instanceof int interface long native new null package private protected public return short static super switch synchronized this throw throws try void volatile while true false var record"),
+      "C#": L([...CC, [/@"(?:""|[^"])*"|\$"(?:\\.|[^"\\\n])*"/, "s"], ...S2], "abstract as async await base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach get goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly record ref return sbyte sealed set short sizeof static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile while"),
+      "C++": L([...CC, ...S2, [/#\s*\w+/, "t"]], "auto bool break case catch char class const constexpr continue default delete do double else enum explicit extern false float for friend goto if inline int long namespace new nullptr operator private protected public return short signed sizeof static struct switch template this throw true try typedef typename union unsigned using virtual void volatile while std"),
+      C: L([...CC, ...S2, [/#\s*\w+/, "t"]], "auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while NULL true false bool"),
+      Go: L([...CC, [dq, "s"], [bt, "s"], [sq, "s"]], "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var nil true false string int int64 float64 bool byte rune error any"),
+      Rust: L([...CC, [dq, "s"], [/'(?:\\.|[^'\\\n])'/, "s"], [/#!?\[[^\]\n]*\]/, "t"]], "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while Some None Ok Err"),
+      PHP: L([...CC, [hash, "c"], ...S2, [/\$\w+/, "v"], [/<\?php|\?>/, "t"]], "abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty extends final finally fn for foreach function global if implements include instanceof interface isset list match namespace new null or print private protected public require require_once return static switch throw trait try unset use var while true false", { i: 1 }),
+      Ruby: L([[hash, "c"], ...S2, [/[@$]{1,2}\w+/, "v"], [/:\w+/, "n"]], "alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield puts require attr_accessor attr_reader"),
+      Kotlin: L([...CC, [/"""[\s\S]*?"""/, "s"], ...S2, [/@\w+/, "t"]], "as break class continue data do else false for fun if in interface internal is null object open override package private protected public return sealed super suspend this throw true try typealias val var when while"),
+      Swift: L([...CC, [/"""[\s\S]*?"""/, "s"], [dq, "s"], [/@\w+/, "t"]], "as associatedtype async await break case catch class continue default defer deinit do else enum extension fallthrough false fileprivate for func guard if import in init inout internal is let nil open operator private protocol public repeat rethrows return self Self static struct subscript super switch throw throws true try typealias var where while"),
+      HTML: L([[/<!--[\s\S]*?-->/, "c"], [/<\/?[A-Za-z][\w:-]*|\/?>/, "t"], [/[\w:-]+(?==)/, "a"], [dq, "s"]], "", { words: false, num: false }),
+      XML: L([[/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/, "c"], [/<[?!]?\/?[\w:.-]+|[?/]?>/, "t"], [/[\w:.-]+(?==)/, "a"], ...S2], "", { words: false, num: false }),
+      CSS: L([[blc, "c"], ...S2, [/@[\w-]+|!important/, "k"], [/#[\da-fA-F]{3,8}\b/, "n"], [/[\w-]+(?=\s*:[^:{};]*[;}])/, "a"], [/(?<![\w-])-?(?:\d*\.)?\d+(?:px|em|rem|%|vh|vw|s|ms|deg|fr|ch)?/, "n"]], "", { words: false, num: false }),
+      SQL: L([[/--[^\n]*/, "c"], [blc, "c"], ...S2], "add all alter and as asc between by case check column constraint create cross database default delete desc distinct drop else end exists foreign from full group having if in index inner insert into is join key left like limit not null offset on or order outer primary references right select set table then top truncate union unique update values view when where with count sum avg min max coalesce", { i: 1 }),
+      Bash: L([[/\$\{[^}\n]*\}|\$\w+|\$[@#?*!$-]/, "v"], [hash, "c"], ...S2], "if then else elif fi for while until do done case esac function in return exit export local echo cd source alias set unset readonly shift true false sudo"),
+      PowerShell: L([[/<#[\s\S]*?#>/, "c"], [hash, "c"], ...S2, [/\$[\w:]+/, "v"], [/\b[A-Za-z]+-[A-Za-z]+\b/, "f"], [/(?<![\w-])-[A-Za-z]\w*/, "a"]], "begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for foreach function if in param process return switch throw trap try until using while", { i: 1 }),
+      JSON: L([[/"(?:\\.|[^"\\\n])*"(?=\s*:)/, "a"], [dq, "s"]], "true false null", { caps: false }),
+      YAML: L([[hash, "c"], [/(?<=^[ \t]*(?:-[ \t]+)?)[\w.-]+(?=[ \t]*:(?:[ \t]|$))/, "a"], ...S2], "true false null yes no on off", { caps: false }),
+      Markdown: L([[/^#{1,6}[ \t][^\n]*/, "k"], [/^```[^\n]*\n[\s\S]*?^```/, "s"], [/`[^`\n]+`/, "s"], [/^[ \t]*>[^\n]*/, "c"], [/^[ \t]*(?:[-*+]|\d+\.)(?=[ \t])/, "v"], [/\*\*[^*\n]+\*\*|__[^_\n]+__/, "t"], [/\[[^\]\n]*\]\([^)\n]*\)/, "a"]], "", { words: false, num: false }),
+      LaTeX: L([[/%[^\n]*/, "c"], [/\\(?:[A-Za-z]+|.)/, "k"], [/\$\$?/, "v"], [/[{}[\]]/, "a"]], "", { words: false }),
+    };
+  })();
+  function nbHl(code, lang) {
+    const L = nbOwn(NB_HL, lang) ? NB_HL[lang] : null; code = String(code || ""); if (!L) return esc(code);
+    if (!L.re) { // built once per language
+      const rules = L.rules.slice(); if (L.num !== false) rules.push([/\b(?:0x[\da-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b/, "n"]); if (L.words !== false) rules.push([/[A-Za-z_$][\w$]*/, "w"]);
+      L.cls = rules.map(r => r[1]); L.re = new RegExp(rules.map(r => "(" + r[0].source + ")").join("|"), "gm" + (L.i ? "i" : ""));
+      L.set = new Set((L.i ? L.kw.toLowerCase() : L.kw).split(" ").filter(Boolean));
+    }
+    const re = L.re; re.lastIndex = 0; let out = "", last = 0, m;
+    while ((m = re.exec(code))) {
+      if (!m[0]) { re.lastIndex++; continue; }
+      let g = 1; while (m[g] === undefined) g++;
+      let c = L.cls[g - 1];
+      if (c === "w") c = L.set.has(L.i ? m[0].toLowerCase() : m[0]) ? "k" : code[re.lastIndex] === "(" ? "f" : L.caps !== false && /^[A-Z]/.test(m[0]) ? "t" : "";
+      out += esc(code.slice(last, m.index)) + (c ? `<span class="hl-${c}">${esc(m[0])}</span>` : esc(m[0])); last = re.lastIndex;
+    }
+    return out + esc(code.slice(last));
+  }
+
+  /* formulas: a small LaTeX reader that writes MathML (fractions, roots, scripts, Greek, operators, big operators, accents) */
+  const TEX_MI = { alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ϵ", varepsilon: "ε", zeta: "ζ", eta: "η", theta: "θ", vartheta: "ϑ", iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π", varpi: "ϖ", rho: "ρ", varrho: "ϱ", sigma: "σ", varsigma: "ς", tau: "τ", upsilon: "υ", phi: "ϕ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω", Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ", Upsilon: "Υ", Phi: "Φ", Psi: "Ψ", Omega: "Ω", infty: "∞", partial: "∂", nabla: "∇", hbar: "ℏ", ell: "ℓ", emptyset: "∅", aleph: "ℵ", Re: "ℜ", Im: "ℑ" };
+  const TEX_MO = { cdot: "·", times: "×", div: "÷", pm: "±", mp: "∓", ast: "∗", star: "⋆", circ: "∘", bullet: "•", leq: "≤", le: "≤", geq: "≥", ge: "≥", neq: "≠", ne: "≠", approx: "≈", equiv: "≡", sim: "∼", simeq: "≃", cong: "≅", propto: "∝", ll: "≪", gg: "≫", to: "→", rightarrow: "→", leftarrow: "←", gets: "←", Rightarrow: "⇒", Leftarrow: "⇐", Leftrightarrow: "⇔", iff: "⇔", implies: "⇒", leftrightarrow: "↔", mapsto: "↦", uparrow: "↑", downarrow: "↓", in: "∈", notin: "∉", ni: "∋", subset: "⊂", subseteq: "⊆", supset: "⊃", supseteq: "⊇", cup: "∪", cap: "∩", setminus: "∖", forall: "∀", exists: "∃", nexists: "∄", neg: "¬", lnot: "¬", land: "∧", wedge: "∧", lor: "∨", vee: "∨", oplus: "⊕", otimes: "⊗", perp: "⊥", parallel: "∥", mid: "∣", angle: "∠", triangle: "△", ldots: "…", cdots: "⋯", vdots: "⋮", ddots: "⋱", dots: "…", prime: "′", degree: "°", "{": "{", "}": "}", "|": "‖", "#": "#", "%": "%", "&": "&", _: "_", $: "$", lbrace: "{", rbrace: "}", langle: "⟨", rangle: "⟩", lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉" };
+  const TEX_SP = { ",": .17, ":": .22, ">": .22, ";": .28, " ": .25, quad: 1, qquad: 2, "!": 0, enspace: .5 };
+  const TEX_BIG = { sum: "∑", prod: "∏", coprod: "∐", int: "∫", iint: "∬", iiint: "∭", oint: "∮", bigcup: "⋃", bigcap: "⋂", bigoplus: "⨁", bigotimes: "⨂" };
+  const TEX_FN = "sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh log ln lg exp lim liminf limsup max min sup inf det gcd deg dim ker arg Pr".split(" ");
+  const TEX_ACC = { hat: "^", widehat: "^", bar: "¯", overline: "‾", vec: "→", overrightarrow: "→", dot: "˙", ddot: "¨", tilde: "~", widetilde: "~" };
+  const nbOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  function tex2mml(src) {
+    const s = String(src || ""); let i = 0;
+    const sp = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+    const raw = () => { sp(); if (s[i] !== "{") return s[i++] || ""; let d = 0, out = ""; i++; while (i < s.length) { const c = s[i++]; if (c === "{") d++; else if (c === "}" && !d--) break; out += c; } return out; };
+    const name = () => { let n = ""; if (/[A-Za-z]/.test(s[i] || "")) while (/[A-Za-z]/.test(s[i] || "")) n += s[i++]; else n = s[i++] || ""; return n; };
+    const delim = () => { sp(); let d = s[i++] || ""; if (d === "\\") { const n = name(); d = { langle: "⟨", rangle: "⟩", "{": "{", "}": "}", "|": "‖", lvert: "|", rvert: "|", lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉" }[n] || ""; } return d === "." ? "" : d; };
+    const arg = () => { sp(); if (s[i] === "{") { i++; const r = row("}"); i++; return r; } const a = atom(); return a ? a.h : "<mrow></mrow>"; };
+    function row(end) {
+      let out = "";
+      for (;;) {
+        sp(); if (i >= s.length || s[i] === end || (end === "\\right" && s.startsWith("\\right", i))) break;
+        let a = s[i] === "^" || s[i] === "_" ? { h: "<mrow></mrow>" } : atom(); if (!a) continue;
+        let sub = null, sup = null;
+        for (;;) { sp();
+          if (s[i] === "_" && sub === null) { i++; sub = arg(); }
+          else if (s[i] === "^" && sup === null) { i++; sup = arg(); }
+          else if (s[i] === "'") { let p = ""; while (s[i] === "'") { p += "′"; i++; } sup = (sup || "") + `<mo>${p}</mo>`; }
+          else break; }
+        if (sub !== null || sup !== null) { const u = a.lim, tag = sub !== null && sup !== null ? (u ? "munderover" : "msubsup") : sub !== null ? (u ? "munder" : "msub") : (u ? "mover" : "msup");
+          a = { h: `<${tag}>${a.h}${sub !== null ? `<mrow>${sub}</mrow>` : ""}${sup !== null ? `<mrow>${sup}</mrow>` : ""}</${tag}>` }; }
+        out += a.h;
+      }
+      return `<mrow>${out}</mrow>`;
+    }
+    function atom() {
+      sp(); const c = s[i]; if (c === undefined) return null;
+      if (c === "{") { i++; const r = row("}"); i++; return { h: r }; }
+      if (c === "}") { i++; return null; }
+      if (c === "&") { i++; return { h: `<mspace width="1em"></mspace>` }; }
+      if (c === "\\") {
+        i++; const n = name();
+        if (n === "frac" || n === "dfrac" || n === "tfrac") { const a = arg(), b = arg(); return { h: `<mfrac>${a}${b}</mfrac>` }; }
+        if (n === "binom") { const a = arg(), b = arg(); return { h: `<mrow><mo>(</mo><mfrac linethickness="0">${a}${b}</mfrac><mo>)</mo></mrow>` }; }
+        if (n === "sqrt") { sp(); if (s[i] === "[") { i++; const k = row("]"); i++; const b = arg(); return { h: `<mroot>${b}${k}</mroot>` }; } return { h: `<msqrt>${arg()}</msqrt>` }; }
+        if (n === "text" || n === "textrm" || n === "mbox") return { h: `<mtext>${esc(raw())}</mtext>` };
+        if (n === "mathrm" || n === "operatorname") return { h: `<mi mathvariant="normal">${esc(raw())}</mi>` };
+        if (n === "mathbf" || n === "textbf" || n === "boldsymbol") return { h: `<mrow style="font-weight:bold">${arg()}</mrow>` };
+        if (n === "mathbb") return { h: `<mi>${esc([...raw()].map(ch => ({ R: "ℝ", N: "ℕ", Z: "ℤ", Q: "ℚ", C: "ℂ", P: "ℙ", H: "ℍ" }[ch] || ch)).join(""))}</mi>` };
+        if (nbOwn(TEX_ACC, n)) return { h: `<mover accent="true">${arg()}<mo${n === "overline" || /^(wide|overright)/.test(n) ? ' stretchy="true"' : ""}>${TEX_ACC[n]}</mo></mover>` };
+        if (n === "underline") return { h: `<munder accentunder="true">${arg()}<mo stretchy="true">_</mo></munder>` };
+        if (n === "left") { const l = delim(), body = row("\\right"); if (s.startsWith("\\right", i)) i += 6; const r = delim(); return { h: `<mrow><mo fence="true" stretchy="true">${esc(l)}</mo>${body}<mo fence="true" stretchy="true">${esc(r)}</mo></mrow>` }; }
+        if (n === "right") { delim(); return null; }
+        if (nbOwn(TEX_MI, n)) return { h: `<mi${/^[A-Z]/.test(n) ? ' mathvariant="normal"' : ""}>${TEX_MI[n]}</mi>` };
+        if (nbOwn(TEX_SP, n)) return { h: `<mspace width="${TEX_SP[n]}em"></mspace>` };
+        if (nbOwn(TEX_MO, n)) return { h: `<mo>${esc(TEX_MO[n])}</mo>` };
+        if (nbOwn(TEX_BIG, n)) return { h: `<mo largeop="true" movablelimits="false">${TEX_BIG[n]}</mo>`, lim: !/int$/.test(n) };
+        if (TEX_FN.includes(n)) return { h: `<mi mathvariant="normal">${n}</mi>`, lim: /^(lim|liminf|limsup|max|min|sup|inf|det|gcd|Pr)$/.test(n) };
+        if (n === "\\") return { h: "" };
+        return { h: `<mtext>\\${esc(n)}</mtext>` }; // unknown: shown as typed
+      }
+      i++;
+      if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(s[i] || ""))) { let t = c; while (/[0-9.]/.test(s[i] || "")) t += s[i++]; return { h: `<mn>${t}</mn>` }; }
+      if (/\p{L}/u.test(c)) return { h: `<mi>${esc(c)}</mi>` };
+      return { h: `<mo>${esc({ "-": "−", "*": "∗" }[c] || c)}</mo>` };
+    }
+    try { return `<math display="block">${row(undefined)}</math>`; } catch (e) { return `<span class="nb-math-err">${esc(s)}</span>`; }
+  }
+
+  /* emoji: a picker with search */
+  const NB_EMOJI = "😀 grin happy smile|😃 smiley happy|😄 smile laugh|😁 beaming grin|😆 laughing|😅 sweat smile relief|🤣 rofl laugh|😂 joy tears laugh|🙂 slight smile|🙃 upside down|😉 wink|😊 blush smile|😇 angel innocent|🥰 love hearts|😍 heart eyes love|🤩 star struck wow|😘 kiss|😋 yum tasty|😛 tongue|😜 wink tongue crazy|🤪 zany crazy|🤓 nerd glasses study|😎 cool sunglasses|🥳 party celebrate|😏 smirk|😒 unamused|😞 disappointed|😔 pensive sad|😟 worried|😕 confused|🙁 frown sad|😣 persevere|😫 tired|😩 weary|🥺 pleading|😢 cry sad tear|😭 sob cry|😤 triumph huff|😠 angry|😡 rage angry|🤯 mind blown exploding|😳 flushed|🥵 hot|🥶 cold freezing|😱 scream fear|😨 fearful|😰 anxious sweat|🤔 thinking hmm|🤫 shush quiet|🤭 giggle oops|🙄 eye roll|😬 grimace|😴 sleeping tired zzz|😷 mask sick|🤒 thermometer ill|🤕 bandage hurt|🤢 nauseated sick|🤧 sneeze|🥴 woozy|😵 dizzy|🤠 cowboy|😈 devil|👻 ghost|💀 skull dead|🤖 robot bot|👽 alien|💩 poop|👋 wave hello bye|👌 ok okay|✌️ peace victory|🤞 fingers crossed luck|👍 thumbs up yes like|👎 thumbs down no dislike|👏 clap applause|🙌 raised hands hooray|🙏 pray please thanks|💪 muscle strong flex|✍️ writing hand|👀 eyes look see|🧠 brain think smart|❤️ heart love red|🧡 orange heart|💛 yellow heart|💚 green heart|💙 blue heart|💜 purple heart|🖤 black heart|💔 broken heart|💯 hundred perfect|💥 boom collision|💫 dizzy star|💬 speech bubble comment|💭 thought bubble|✨ sparkles shine new|⭐ star|🌟 glowing star|🔥 fire hot lit|⚡ lightning zap energy|☀️ sun sunny|🌙 moon night|☁️ cloud|🌧️ rain|❄️ snow cold|🌈 rainbow|🌊 wave ocean water|🌱 seedling sprout grow plant|🌳 tree|🌸 blossom flower|🌻 sunflower|🍀 clover luck|🍎 apple fruit|🍕 pizza food|☕ coffee tea|🍰 cake|🎉 party tada celebrate|🎊 confetti|🎁 gift present|🎈 balloon|🏆 trophy win|🥇 gold medal first|🎯 target goal dart|🎨 art palette paint|🎵 music note|🎧 headphones music|🎮 game controller|⚽ soccer football|🏀 basketball|🚀 rocket launch ship|✈️ plane travel|🚗 car|🏠 house home|🏫 school|🏥 hospital|⏰ alarm clock|⌛ hourglass time|⏳ hourglass time|📅 calendar date|🗓️ spiral calendar|📌 pin pushpin|📍 location pin|📎 paperclip attach|🔗 link chain|✂️ scissors cut|📝 memo note write|✏️ pencil|🖊️ pen|📒 notebook ledger|📓 notebook|📕 book red|📗 book green|📘 book blue|📚 books study library|📖 open book read|🔖 bookmark|🏷️ label tag|📁 folder|📂 open folder|📄 page document|📑 tabs|📊 bar chart stats|📈 chart up increase|📉 chart down decrease|📋 clipboard|🗒️ notepad|🗑️ trash wastebasket|🔒 lock locked private|🔓 unlock|🔑 key|🔍 search magnifier|💡 bulb idea light|🔔 bell notification|📣 megaphone announce|✉️ envelope mail|📧 email|📦 package box|💻 laptop computer|🖥️ desktop computer|⌨️ keyboard|📱 phone mobile|☎️ telephone|📷 camera photo|🎥 movie camera video|📺 tv|🔋 battery|🔌 plug|⚙️ gear settings|🛠️ tools|🔧 wrench|🔨 hammer|🧪 test tube lab chemistry|🔬 microscope science biology|🔭 telescope|🧬 dna genetics biology|🧮 abacus math|📐 triangle ruler math|📏 ruler|🧭 compass|🗺️ map|🌍 globe earth world|💰 money bag|💵 dollar money|💳 credit card|🛒 cart shopping|✅ check done yes|☑️ checkbox|✔️ check mark|❌ cross no wrong|❓ question|❗ exclamation important|⚠️ warning caution|🚫 forbidden no|⛔ no entry|🔴 red circle|🟠 orange circle|🟡 yellow circle|🟢 green circle|🔵 blue circle|🟣 purple circle|⚫ black circle|⚪ white circle|➡️ right arrow|⬅️ left arrow|⬆️ up arrow|⬇️ down arrow|🔄 repeat refresh|➕ plus add|➖ minus|✖️ multiply|➗ divide|ℹ️ info information|🆕 new|🏁 finish flag|🚩 red flag|🎓 graduation cap study|🧑‍🏫 teacher|🧑‍💻 coder technologist|👥 people group|🐱 cat|🐶 dog|🦊 fox|🐼 panda|🦄 unicorn|🐝 bee|🦋 butterfly|🐢 turtle slow|🦎 lizard chameleon"
+    .split("|").map(x => { const k = x.indexOf(" "); return [x.slice(0, k), x.slice(k + 1)]; });
+
+  /* the "/" menu: blocks to add, grouped; with a query a flat list (code languages only show when searched for) */
+  const NB_ITEMS = (() => {
+    let g = "";
+    return [
+      { g: "Basic blocks", icon: "pilcrow", label: "Text", kw: "text paragraph plain", turn: "p" },
+      { icon: "heading-1", label: "Heading 1", kw: "h1 heading title big", turn: "h1", hint: "#" },
+      { icon: "heading-2", label: "Heading 2", kw: "h2 heading subtitle", turn: "h2", hint: "##" },
+      { icon: "heading-3", label: "Heading 3", kw: "h3 heading small", turn: "h3", hint: "###" },
+      { icon: "list", label: "Bulleted list", kw: "bullet list ul unordered", turn: "ul", hint: "-" },
+      { icon: "list-ordered", label: "Numbered list", kw: "numbered list ol ordered", turn: "ol", hint: "1." },
+      { icon: "list-todo", label: "To-do list", kw: "todo to-do task check checkbox", turn: "todo", hint: "[]" },
+      { icon: "quote", label: "Quote", kw: "quote blockquote citation", turn: "quote", hint: ">" },
+      { icon: "lightbulb", label: "Callout", kw: "callout box info tip note hint merkkasten", turn: "callout" },
+      { icon: "minus", label: "Divider", kw: "divider line hr separator rule", run: "hr", hint: "---" },
+      { g: "Media & links", icon: "image", label: "Image", kw: "image picture photo upload", atom: "image", up: 1 },
+      { icon: "image-plus", label: "Image by URL", kw: "image picture url link web", atom: "image", url: 1 },
+      { icon: "video", label: "Video", kw: "video movie film mp4 upload", atom: "video", up: 1 },
+      { icon: "music", label: "Audio", kw: "audio sound music mp3 recording", atom: "audio", up: 1 },
+      { icon: "paperclip", label: "PDF or file", kw: "pdf file attachment document upload", atom: "file", up: 1 },
+      { icon: "link", label: "Web link", kw: "link bookmark url weblink website", atom: "bookmark", url: 1 },
+      { icon: "youtube", label: "YouTube or web embed", kw: "youtube embed iframe web video vimeo website", atom: "embed", url: 1 },
+      { icon: "smile", label: "Emoji", kw: "emoji emoticon smiley", run: "emoji" },
+      { g: "Pages", icon: "file-text", label: "Link to note", kw: "note page link mention", run: "note-link" },
+      { icon: "text-quote", label: "Embed note", kw: "note page embed include", run: "note-embed" },
+      { icon: "layout-dashboard", label: "Link to canvas", kw: "canvas board link", run: "canvas-link", cv: 1 },
+      { icon: "shapes", label: "Embed canvas", kw: "canvas board embed flowchart diagram visual", run: "canvas-embed", cv: 1 },
+      { g: "Code & formulas", icon: "code-xml", label: "Code block", kw: "code snippet program block", atom: "code", hint: "```" },
+      { icon: "sigma", label: "Formula", kw: "formula math equation latex tex", atom: "math" },
+      { g: "Comments", icon: "message-square-text", label: "Comment", kw: "comment remark annotation feedback", atom: "comment" },
+    ].concat(NB_LANGS.slice(1).map(l => ({ g: "Code languages", icon: "code-xml", label: "Code · " + l, kw: "code " + NB_LANG_KW[l], atom: "code", lang: l, hidden: 1 })))
+      .map(it => (it.g ? (g = it.g) : (it.g = g), it));
+  })();
+  const nbFilter = q => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean), cvOn = !S.space || modOn(S.space, "canvas");
+    const hits = NB_ITEMS.filter(it => (cvOn || !it.cv) && (words.length ? words.every(w => (it.label + " " + it.kw).toLowerCase().includes(w)) : !it.hidden));
+    return words.length ? hits.map((it, n) => [it, (it.label.toLowerCase().startsWith(words[0]) ? 0 : 1000) + n]).sort((a, b) => a[1] - b[1]).map(x => x[0]) : hits;
+  };
+
+  /* storage: clean HTML in, clean HTML out */
+  const NB_OK = new Set("P H2 H3 H4 UL OL LI BLOCKQUOTE HR BR B STRONG I EM S STRIKE DEL U SPAN DIV A CODE SUB SUP".split(" "));
+  const NB_JUNK = new Set("SCRIPT STYLE IFRAME OBJECT EMBED LINK META TEMPLATE SVG MATH IMG VIDEO AUDIO SOURCE FORM INPUT TEXTAREA BUTTON SELECT NOSCRIPT CANVAS FIGURE".split(" "));
+  const NB_CLS = new Set(["nb-callout", "nb-tasks", "nb-w"]);
+  const NB_DATA = new Set("data-c data-h data-s data-done data-icon data-w data-src data-blob data-name data-size data-type data-cap data-id data-lang data-code data-tex data-text data-at data-by data-title".split(" "));
+  function nbClean(root) {
+    root.querySelectorAll("*").forEach(el => {
+      if (!root.contains(el)) return;
+      const tag = el.tagName.toUpperCase();
+      if (NB_JUNK.has(tag)) return el.remove();
+      if (tag === "H1" || tag === "H5" || tag === "H6") { const n = document.createElement(tag === "H1" ? "h2" : "h4"); n.append(...el.childNodes); el.replaceWith(n); return; }
+      if (!NB_OK.has(tag)) { el.replaceWith(...el.childNodes); return; }
+      for (const a of [...el.attributes]) if (!(a.name === "class" || NB_DATA.has(a.name) || (a.name === "href" && tag === "A" && /^(https?:|mailto:)/i.test(a.value.trim())))) el.removeAttribute(a.name);
+      if (el.hasAttribute("class")) { const k = [...el.classList].filter(c => NB_CLS.has(c)); if (k.length) el.className = k.join(" "); else el.removeAttribute("class"); }
+    });
+    return root;
+  }
+  const nbHtmlOf = n => n.html != null ? n.html : String(n.body || "").split("\n").map(l => l.trim() ? `<p>${esc(l)}</p>` : "<p><br></p>").join("");
+  function nbPlain(root) { // one line per text line; code and formulas count, media do not
+    const out = [];
+    const walk = el => { for (const n of el.children) {
+      if (n.classList.contains("nb-w")) { if (n.dataset.w === "code" && n.dataset.code) out.push(n.dataset.code); else if (n.dataset.w === "math" && n.dataset.tex) out.push(n.dataset.tex); continue; }
+      if (/^(UL|OL)$/.test(n.tagName) || n.classList.contains("nb-callout")) walk(n);
+      else if (n.tagName === "LI") { out.push([...n.childNodes].filter(x => !/^(UL|OL)$/.test(x.nodeName)).map(x => x.textContent).join("")); [...n.children].filter(x => /^(UL|OL)$/.test(x.tagName)).forEach(walk); }
+      else if (n.tagName !== "HR") out.push(n.textContent);
+    } };
+    walk(root); return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  let nbTimer = 0, nbDirty = null;
+  function nbSave(ed) {
+    clearTimeout(nbTimer); if (nbDirty === ed) nbDirty = null;
+    const note = D.notes.find(n => n.id === ed.dataset.nb); if (!note) return;
+    const c = ed.cloneNode(true); c.querySelectorAll(".nb-w").forEach(w => { w.innerHTML = ""; w.removeAttribute("contenteditable"); });
+    c.querySelectorAll("span.fc-sep").forEach(x => x.replaceWith(x.textContent)); c.normalize(); // the arrow is only drawn: the page keeps its "=="
+    nbClean(c); const html = c.innerHTML; if (html === note.html) return;
+    note.html = html; note.body = nbPlain(c); note.updated = "now"; save();
+    if (note.learn) learnLive(ed);
+  }
+  function nbLater(ed) { if (nbDirty && nbDirty !== ed) nbSave(nbDirty); nbDirty = ed; clearTimeout(nbTimer); nbTimer = setTimeout(() => nbSave(ed), 400); }
+  function nbFlush() { if (nbDirty) nbSave(nbDirty); }
+  addEventListener("pagehide", () => { if (nbDirty) { nbSave(nbDirty); store.set("data", D); } });
+  function nbLoad(ed, html) {
+    const t = document.createElement("template"); t.innerHTML = html; nbClean(t.content); ed.replaceChildren(t.content);
+    ed.querySelectorAll("p,h2,h3,h4,li,blockquote").forEach(b => { if (!b.firstChild) b.appendChild(document.createElement("br")); });
+    ed.querySelectorAll(".nb-w").forEach(nbDraw);
+    if (!ed.firstElementChild) ed.appendChild(nbP());
+  }
+  function nbAfterRender() {
+    const ed = root.querySelector(".nb[data-nb]"); if (!ed) return;
+    const note = D.notes.find(n => n.id === ed.dataset.nb); if (!note) return;
+    nbLoad(ed, nbHtmlOf(note)); nbPh(ed); fcArrows(ed); fcMark(ed);
+  }
+
+  /* lines and the caret */
+  const nbP = () => { const p = document.createElement("p"); p.appendChild(document.createElement("br")); return p; };
+  const nbLi = () => { const li = document.createElement("li"); li.appendChild(document.createElement("br")); return li; };
+  const nbAfterW = w => w.parentNode && w.parentNode.tagName === "LI" ? w.parentNode.nextElementSibling : w.nextElementSibling; // where typing goes on after a block
+  function nbCaretLi(li, end) { // the caret in a point's own line, which ends before its blocks and its sub-list
+    if (!li) return;
+    const stop = li.tagName === "LI" && [...li.childNodes].find(x => x.nodeType === 1 && (x.classList.contains("nb-w") || /^(UL|OL)$/.test(x.tagName)));
+    if (!end || !stop) return nbCaret(li, end ? "end" : "start");
+    let at = stop; while (at.previousSibling && at.previousSibling.nodeName === "BR") at = at.previousSibling;
+    const ed = li.closest(".nb"); if (ed && document.activeElement !== ed) ed.focus({ preventScroll: true });
+    const r = document.createRange(); r.setStartBefore(at); r.collapse(true); const sl = getSelection(); sl.removeAllRanges(); sl.addRange(r);
+  }
+  const nbLastPointW = list => { // the block that ends a list's last point (one step in, too), if it ends with one
+    let li = list.lastElementChild;
+    while (li) { const last = li.lastElementChild; if (last && last.classList.contains("nb-w")) return last; li = last && /^(UL|OL)$/.test(last.tagName) ? last.lastElementChild : null; }
+    return null;
+  };
+  const nbBlank = l => !!l && !l.classList.contains("nb-w") && l.tagName !== "HR" && !l.textContent.trim() && !l.querySelector(".nb-w,hr");
+  const nbEdOf = n => { const el = n && (n.nodeType === 3 ? n.parentNode : n); if (!el || !el.closest) return null; const ed = el.closest(".nb"); return ed && !el.closest(".nb-w") ? ed : null; };
+  function nbLineOf(ed, node) { // the line the caret is in: a list item, a block of the page, or a paragraph of a callout
+    let n = node && (node.nodeType === 3 ? node.parentNode : node);
+    if (n === ed) { const s = getSelection(); n = ed.childNodes[s.anchorNode === ed ? s.anchorOffset : 0] || ed.lastChild; if (n && n.nodeType === 3) n = null; }
+    if (!n || !ed.contains(n) || n === ed) return null;
+    const li = n.closest("li"); if (li && ed.contains(li)) return li;
+    while (n.parentNode && n.parentNode !== ed && !(n.parentNode.classList && n.parentNode.classList.contains("nb-callout"))) n = n.parentNode;
+    return n.parentNode ? n : null;
+  }
+  function nbCaret(el, where = "end") {
+    if (!el) return; const ed = el.closest(".nb"); if (ed && document.activeElement !== ed) ed.focus({ preventScroll: true });
+    const r = document.createRange(); r.selectNodeContents(el);
+    if (where === "end" && el.textContent) { if (el.lastChild && el.lastChild.nodeName === "BR") r.setEndBefore(el.lastChild); r.collapse(false); } else r.collapse(true);
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+  }
+  function nbCaretRect() {
+    const s = getSelection(); if (!s.rangeCount) return { left: 0, top: 0, bottom: 0 };
+    const r = s.getRangeAt(0), b = r.getClientRects()[0]; if (b) return b;
+    let n = r.startContainer; if (n.nodeType === 3) n = n.parentNode; else if (n.childNodes[r.startOffset] && n.childNodes[r.startOffset].nodeType === 1) n = n.childNodes[r.startOffset];
+    const e = n.getBoundingClientRect(); return { left: e.left, top: e.top, bottom: e.top + 22 };
+  }
+  const nbPopAt = (m, r) => { const mw = m.offsetWidth, mh = m.offsetHeight; m.style.left = Math.max(8, Math.min(r.left, innerWidth - mw - 8)) + "px"; m.style.top = (r.bottom + 6 + mh > innerHeight - 8 ? Math.max(8, r.top - mh - 6) : r.bottom + 6) + "px"; };
+  function nbFix(ed) { // text typed straight into the page (after select-all + delete) goes into a paragraph
+    const s = getSelection(), an = s.anchorNode, ao = s.anchorOffset; let run = null, moved = false;
+    [...ed.childNodes].forEach(n => {
+      const inline = n.nodeType === 3 ? !!n.data : n.nodeType === 1 && /^(B|I|S|U|EM|STRONG|SPAN|A|CODE|BR|FONT|STRIKE|SUB|SUP)$/.test(n.tagName);
+      if (!inline) { run = null; return; }
+      if (!run) { run = document.createElement("p"); n.before(run); } run.appendChild(n); moved = true;
+    });
+    if (!ed.firstElementChild) { ed.appendChild(nbP()); nbCaret(ed.firstElementChild, "start"); return; }
+    if (moved && an && an !== ed && ed.contains(an)) { const r = document.createRange(); r.setStart(an, Math.min(ao, an.nodeType === 3 ? an.length : an.childNodes.length)); r.collapse(true); s.removeAllRanges(); s.addRange(r); }
+  }
+  function nbPh(ed) { // the hint on the empty line you are on, and on a page with nothing in it yet
+    ed.querySelectorAll(".is-ph,.is-ph0").forEach(x => x.classList.remove("is-ph", "is-ph0"));
+    const f = ed.firstElementChild;
+    if (ed.children.length === 1 && f.tagName === "P" && nbBlank(f)) { f.classList.add("is-ph0"); return; }
+    const s = getSelection(); if (document.activeElement !== ed || !s.isCollapsed || !s.anchorNode) return;
+    const l = nbLineOf(ed, s.anchorNode); if (l && /^(P|H2|H3|H4|LI|BLOCKQUOTE)$/.test(l.tagName) && nbBlank(l) && !l.querySelector("ul,ol")) l.classList.add("is-ph");
+  }
+
+  /* turning a line into another kind of block */
+  function nbJoinLists(l) {
+    const same = x => x && x.tagName === l.tagName && (x.className || "") === (l.className || "");
+    const n = l.nextElementSibling; if (same(n)) { l.append(...n.childNodes); n.remove(); }
+    const p = l.previousElementSibling; if (same(p)) { p.append(...l.childNodes); l.remove(); }
+  }
+  function nbTurn(ed, line, kind, where) {
+    if (!line) return;
+    const isLi = line.tagName === "LI", sub = isLi ? [...line.children].filter(n => /^(UL|OL)$/.test(n.tagName)) : [];
+    const tag = { p: "p", h1: "h2", h2: "h3", h3: "h4", quote: "blockquote", callout: "div" }[kind] || "li";
+    const out = isLi && tag !== "li" ? [...line.children].filter(n => n.classList.contains("nb-w")) : []; // blocks in the point go after the new line
+    const keep = [...line.childNodes].filter(n => !sub.includes(n) && !out.includes(n));
+    const el = document.createElement(tag), inner = kind === "callout" ? el.appendChild(document.createElement("p")) : el;
+    if (kind === "callout") { el.className = "nb-callout"; el.dataset.icon = "💡"; }
+    inner.append(...keep); if (!inner.textContent && !inner.querySelector("br")) inner.appendChild(document.createElement("br"));
+    let node = el;
+    if (tag === "li") { node = document.createElement(kind === "ol" ? "ol" : "ul"); if (kind === "todo") node.className = "nb-tasks"; node.appendChild(el); sub.forEach(x => el.appendChild(x)); }
+    if (isLi) { // the list splits around the line
+      const list = line.parentNode, rest = list.cloneNode(false);
+      if (tag !== "li") sub.forEach(x => rest.append(...x.children));
+      while (line.nextSibling) rest.appendChild(line.nextSibling);
+      list.after(node, ...out); if (rest.firstChild) (out[out.length - 1] || node).after(rest); line.remove(); if (!list.querySelector("li")) list.remove();
+    } else line.replaceWith(node);
+    if (tag === "li") nbJoinLists(node);
+    nbCaret(inner, where || (inner.textContent ? "end" : "start"));
+  }
+  function nbPutLi(li, el) { // a list point keeps its block (under its text, above its sub-list); an empty point is the block alone
+    const sub = [...li.children].find(x => /^(UL|OL)$/.test(x.tagName));
+    if (nbBlank(li)) [...li.childNodes].forEach(x => { if (x !== sub) x.remove(); });
+    sub ? sub.before(el) : li.appendChild(el);
+    if (!li.nextElementSibling) li.after(nbLi());
+    return el;
+  }
+  function nbPut(ed, line, el) { // a block of its own takes the place of an empty line, else it goes after the line's block
+    if (line && el.classList.contains("nb-w") && el.dataset.w !== "comment" && learnEd(ed)) { // a learn note: one block per list point, so a card's list can hold a picture in each point
+      const prevLi = line.classList.contains("nb-w") && line.parentNode.tagName === "LI" ? line.parentNode : null; // more files at once: each in a point of its own
+      if (prevLi) { let nx = prevLi.nextElementSibling; if (!nx || !nbBlank(nx)) { nx = nbLi(); prevLi.after(nx); } return nbPutLi(nx, el); }
+      if (line.tagName === "LI") return nbPutLi(line, el);
+    }
+    let top = line; while (top && top.parentNode !== ed) top = top.parentNode;
+    const empty = nbBlank(line);
+    if (!top) ed.appendChild(el);
+    else if (empty && line === top) top.replaceWith(el);
+    else { top.after(el); if (empty && line.tagName === "LI") { const l = line.parentNode; line.remove(); if (!l.querySelector("li")) l.remove(); } }
+    const nx = el.nextElementSibling; if (!nx || nx.classList.contains("nb-w") || nx.tagName === "HR") el.after(nbP());
+    return el;
+  }
+  function nbAtom(ed, line, kind, attrs) {
+    const w = document.createElement("div"); w.className = "nb-w"; w.dataset.w = kind; Object.assign(w.dataset, attrs || {});
+    nbPut(ed, line, w); nbDraw(w); return w;
+  }
+
+  /* drawing the blocks of their own */
+  const nbUrl = u => /^https?:\/\//i.test(String(u || "").trim()) ? String(u).trim() : "";
+  const nbYt = u => { const m = String(u).match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([\w-]{11})/); return m && m[1]; };
+  const nbEmbedSrc = u => { const y = nbYt(u); if (y) return [`https://www.youtube-nocookie.com/embed/${y}`, 1]; const v = String(u).match(/vimeo\.com\/(?:video\/)?(\d+)/); return v ? [`https://player.vimeo.com/video/${v[1]}`, 1] : [u, 0]; };
+  const nbHost = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return String(u || ""); } };
+  const nbSize = b => b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : b >= 1e3 ? Math.round(b / 1e3) + " KB" : (b || 0) + " B";
+  const NB_UP = { image: ["image", "Add an image", "image/*", "Upload image", "Paste an image link…"], video: ["video", "Add a video", "video/*", "Upload video", "Paste a video link (YouTube works too)…"], audio: ["music", "Add audio", "audio/*", "Upload audio", "Paste an audio link…"], file: ["paperclip", "Add a PDF or file", "", "Upload file", "Paste a file link…"], bookmark: ["link", "Add a web link", "", "", "Paste a link, e.g. https://…"], embed: ["youtube", "Embed YouTube or a web page", "", "", "Paste a YouTube or web link…"] };
+  const nbNoteTitle = id => { const n = D.notes.find(x => x.id === id); return n ? n.title || "Untitled" : null; };
+  function nbStatic(html) { // another note shown inside this one: read only, its own embeds as plain lines
+    const t = document.createElement("template"); t.innerHTML = html; nbClean(t.content);
+    t.content.querySelectorAll(".nb-w").forEach(w => {
+      const d = w.dataset, x = document.createElement("div"); x.className = "nb-st";
+      if (d.w === "comment") return w.remove();
+      if (d.w === "image" && (d.blob || nbUrl(d.src))) x.innerHTML = `<img alt="" ${d.blob ? `data-b="${esc(d.blob)}"` : `src="${esc(nbUrl(d.src))}"`}>`;
+      else if (d.w === "code") x.innerHTML = `<pre class="nb-hl nb-st-code">${nbHl(d.code || "", d.lang)}</pre>`;
+      else if (d.w === "math") x.innerHTML = d.tex ? tex2mml(d.tex) : "";
+      else { const cvb = /^canvas/.test(d.w) && D.canvases.find(b => b.id === d.id), lbl = /^note/.test(d.w) ? nbNoteTitle(d.id) || "Deleted note" : /^canvas/.test(d.w) ? (cvb ? cvb.name : "Deleted canvas") : d.name || nbHost(d.src) || d.w;
+        x.innerHTML = `<span class="nb-page is-st">${ic({ video: "video", audio: "music", file: "paperclip", bookmark: "link", embed: "globe" }[d.w] || (/^canvas/.test(d.w) ? "layout-dashboard" : "file-text"), 14)}<span>${esc(lbl)}</span></span>`; }
+      w.replaceWith(x);
+    });
+    const box = document.createElement("div"); box.appendChild(t.content); return box.innerHTML;
+  }
+  function nbFit(w) { // a canvas shown inside a note: its cards, arrows and drawing scaled to the width of the page, on its own background
+    const box = w.querySelector(".nb-cvw"), cv = w.querySelector(".nb-cv"), b = D.canvases.find(x => x.id === w.dataset.id);
+    const els = cv ? [...cv.querySelectorAll(":scope > .cv-item")] : [], ib = b && inkBox(b.ink); if (!box || !cv || (!els.length && !ib)) return;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    els.forEach(e => { x0 = Math.min(x0, e.offsetLeft); y0 = Math.min(y0, e.offsetTop); x1 = Math.max(x1, e.offsetLeft + e.offsetWidth); y1 = Math.max(y1, e.offsetTop + e.offsetHeight); });
+    if (ib) { x0 = Math.min(x0, ib[0]); y0 = Math.min(y0, ib[1]); x1 = Math.max(x1, ib[2]); y1 = Math.max(y1, ib[3]); }
+    const pad = 24, W = x1 - x0 + pad * 2, H = y1 - y0 + pad * 2, k = Math.min(1, box.clientWidth / W);
+    cv.style.width = W + "px"; cv.style.height = H + "px"; cv.style.transform = `scale(${k}) translate(${pad - x0}px, ${pad - y0}px)`; box.style.height = Math.ceil(H * k) + "px";
+    box.style.backgroundPosition = `${(pad - x0) * k}px ${(pad - y0) * k}px`; // the pattern lines up with what was drawn on it
+    box.style.backgroundSize = b && b.bg === "lines" ? `100% ${32 * k}px` : `${20 * k}px ${20 * k}px`;
+    if (b && b.links && b.links.length) cvPaint(cv, b.links);
+  }
+  const nbRO = typeof ResizeObserver === "function" ? new ResizeObserver(es => es.forEach(e => { const w = e.target.closest(".nb-w"); if (w) nbFit(w); })) : null; // refits when the page gets wider or narrower
+  function nbDraw(w) {
+    const d = w.dataset, k = d.w, src = nbUrl(d.src); let h = "";
+    w.contentEditable = "false"; w.classList.remove("is-missing");
+    if (NB_UP[k] && !src && !d.blob) { const [icn, t, , up, ph] = NB_UP[k];
+      h = `<div class="nb-upbox"><div class="nb-up">${ic(icn, 18)}<span class="nb-up-t">${t}</span><span class="spacer"></span>${up ? `<button class="btn sm" data-nbw="upload">${ic("upload", 13)}${up}</button>` : ""}</div><div class="nb-up-url"><input class="input nb-url" placeholder="${esc(ph)}" spellcheck="false" autocomplete="off"><button class="btn sm" data-nbw="seturl">${k === "bookmark" ? "Add link" : "Embed"}</button></div></div>`;
+    } else switch (k) {
+      case "image": h = `<figure class="nb-fig"><img alt="${esc(d.cap || "")}"${src ? ` src="${esc(src)}"` : ""}></figure><div class="nb-cap" contenteditable="true" data-ph="Add a caption…">${esc(d.cap || "")}</div>`; break;
+      case "video": h = `<video class="nb-vid" controls preload="metadata"${src ? ` src="${esc(src)}"` : ""}></video>`; break;
+      case "audio": h = `<div class="nb-aud">${ic("music", 15)}<span>${esc(d.name || nbHost(src) || "Audio")}</span></div><audio controls preload="metadata"${src ? ` src="${esc(src)}"` : ""}></audio>`; break;
+      case "file": { const pdf = /pdf/i.test(d.type || "") || /\.pdf($|[?#])/i.test(src || d.name || "");
+        h = `<div class="nb-file">${ic(pdf ? "file-text" : "file", 20)}<div class="nb-file-m"><b>${esc(d.name || nbHost(src) || "File")}</b><span>${esc([d.size ? nbSize(+d.size) : "", pdf ? "PDF" : (d.type || "").split("/").pop().toUpperCase()].filter(Boolean).join(" · ") || nbHost(src))}</span></div><span class="spacer"></span><button class="btn sm" data-nbw="open">${ic("external-link", 13)}Open</button>${d.blob ? `<button class="btn sm" data-nbw="dl">${ic("download", 13)}Download</button>` : ""}</div>${pdf ? `<iframe class="nb-pdf" title="${esc(d.name || "PDF")}"${src ? ` src="${esc(src)}"` : ""}></iframe>` : ""}`; break; }
+      case "bookmark": h = `<a class="nb-bm" href="${esc(src)}" target="_blank" rel="noopener noreferrer">${ic("globe", 18)}<span class="nb-bm-m"><b>${esc(d.title || nbHost(src))}</b><span>${esc(src)}</span></span>${ic("arrow-up-right", 14)}</a>`; break;
+      case "embed": { const [u, vid] = nbEmbedSrc(src);
+        h = `<div class="nb-emb${vid ? " is-vid" : ""}"><iframe src="${esc(u)}" title="Embedded page" loading="lazy" allow="fullscreen; picture-in-picture; encrypted-media; clipboard-write" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-popups allow-presentation allow-forms"></iframe></div><div class="nb-emb-f">${ic(vid ? "youtube" : "globe", 13)}<span>${esc(nbHost(src))}</span>${vid ? "" : `<span>· some sites don’t allow embedding</span>`}<span class="spacer"></span><a href="${esc(src)}" target="_blank" rel="noopener noreferrer">Open ${ic("arrow-up-right", 12)}</a></div>`; break; }
+      case "note-link": case "canvas-link": { const cv = k === "canvas-link", x = cv ? D.canvases.find(b => b.id === d.id) : D.notes.find(n => n.id === d.id);
+        h = `<div class="nb-page${x ? "" : " is-gone"}"${x ? ' data-nbw="open"' : ""}>${ic(cv ? "layout-dashboard" : "file-text", 16)}<span>${esc(x ? (cv ? x.name : x.title) || "Untitled" : cv ? "Deleted canvas" : "Deleted note")}</span>${x ? ic("arrow-up-right", 13) : ""}</div>`; break; }
+      case "note-embed": { const x = D.notes.find(n => n.id === d.id), host = w.closest("[data-nb]"), own = host && host.dataset.nb === d.id;
+        h = (x && !own ? `<div class="nb-sub"><div class="nb-sub-h" data-nbw="open">${ic("file-text", 14)}<span>${esc(x.title || "Untitled")}</span><span class="spacer"></span>${ic("arrow-up-right", 13)}</div><div class="nb-sub-b">${nbStatic(nbHtmlOf(x))}</div></div>`
+          : `<div class="nb-page is-gone">${ic("file-text", 16)}<span>${x ? "A note can’t show itself" : "Deleted note"}</span></div>`); break; }
+      case "canvas-embed": { const b = D.canvases.find(x => x.id === d.id);
+        h = (b ? `<div class="nb-sub"><div class="nb-sub-h" data-nbw="open">${ic("layout-dashboard", 14)}<span>${esc(b.name || "Untitled canvas")}</span><span class="spacer"></span>${ic("arrow-up-right", 13)}</div><div class="nb-cvw${b.bg && b.bg !== "dots" ? " bg-" + b.bg : ""}">${b.items.length || (b.ink || []).length ? `<div class="nb-cv">${inkSvg(b.ink)}${b.items.map(c => `<div class="cv-item${c.kind === "sticky" ? " sticky" : ""}" data-cv="${esc(c.id)}" style="left:${+c.x || 0}px;top:${+c.y || 0}px;width:${+c.w || 200}px${c.kind === "sticky" ? `;background:${stkCol(c)[0]};border-color:${stkCol(c)[1]}` : ""}"><div class="cv-text">${esc(c.text) || "&nbsp;"}</div></div>`).join("")}</div>` : `<div class="nb-cv-e">This canvas is empty.</div>`}</div></div>`
+          : `<div class="nb-page is-gone">${ic("layout-dashboard", 16)}<span>Deleted canvas</span></div>`); break; }
+      case "code": { const lang = NB_LANGS.includes(d.lang) ? d.lang : "Plain text";
+        h = `<div class="nb-code-h"><span class="spacer"></span><button class="nb-lang" data-nbw="lang" title="Language">${esc(lang)}${ic("chevron-down", 12)}</button><button class="ib sm" data-nbw="copy" title="Copy code">${ic("copy", 13)}</button></div><div class="nb-code-ed"><pre class="nb-hl" aria-hidden="true">${nbHl(d.code || "", lang)}\n</pre><textarea class="nb-code-in" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Code" placeholder="Write code…">${esc(d.code || "")}</textarea></div>`; break; }
+      case "math": h = `<div class="nb-math-v" data-nbw="math" title="Click to edit the formula"></div><div class="nb-math-e"><textarea class="nb-math-in" spellcheck="false" autocomplete="off" rows="2" placeholder="LaTeX, e.g. E = mc^2 or \\frac{a}{b}">${esc(d.tex || "")}</textarea><button class="btn sm primary" data-nbw="math-done">Done</button></div>`; break;
+      case "comment": { const at = d.at ? new Date(d.at) : null, when = at && !isNaN(at) ? `${at.getDate()} ${MONTHS[at.getMonth()]}, ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}` : "";
+        h = `<div class="nb-cm">${av(d.by || D.me, 24)}<div class="nb-cm-b"><div class="nb-cm-h"><b>${esc(d.by || D.me)}</b><span>${when}</span></div><div class="nb-cm-t" contenteditable="true" data-ph="Write a comment…">${esc(d.text || "")}</div></div><button class="ib sm" data-nbw="del" title="Resolve and remove">${ic("check", 14)}</button></div>`; break; }
+      default: h = "";
+    }
+    w.innerHTML = h;
+    if (k === "math") nbMathView(w);
+    if (d.blob) nbBlobUrl(d.blob).then(u => { const m = w.querySelector("img,video,audio,iframe.nb-pdf"); if (u && m) m.src = u; else if (!u) w.classList.add("is-missing"); });
+    w.querySelectorAll("img[data-b]").forEach(im => nbBlobUrl(im.dataset.b).then(u => { if (u) im.src = u; }));
+    if (k === "canvas-embed") { const box = w.querySelector(".nb-cvw"); if (w.isConnected) nbFit(w); if (box && nbRO) nbRO.observe(box); else requestAnimationFrame(() => nbFit(w)); }
+  }
+  function nbMathView(w) { const v = w.querySelector(".nb-math-v"), t = (w.dataset.tex || "").trim(); if (v) v.innerHTML = t ? tex2mml(t) : `<span class="nb-math-ph">${ic("sigma", 15)}Add a formula (LaTeX)</span>`; }
+  function nbMathEdit(w, on) {
+    w.classList.toggle("is-edit", on); const t = w.querySelector(".nb-math-in");
+    if (on) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); return; }
+    nbMathView(w); const ed = w.closest(".nb"), nx = nbAfterW(w); if (ed && nx) nbCaret(nx, "start");
+  }
+  function nbCodeSync(w) { const t = w.querySelector(".nb-code-in"), p = w.querySelector(".nb-hl"); if (!t || !p) return; w.dataset.code = t.value; p.innerHTML = nbHl(t.value, w.dataset.lang) + "\n"; }
+  function nbFocusAtom(w, it = {}) {
+    const k = w.dataset.w;
+    if (k === "code") return w.querySelector(".nb-code-in").focus();
+    if (k === "math") return nbMathEdit(w, true);
+    if (k === "comment") return w.querySelector(".nb-cm-t").focus();
+    const u = it.url && w.querySelector(".nb-url"); if (u) return u.focus();
+    nbCaret(nbAfterW(w), "start");
+  }
+  function nbUpload(w) { const inp = document.createElement("input"); inp.type = "file"; const acc = (NB_UP[w.dataset.w] || [])[2]; if (acc) inp.accept = acc; inp.onchange = () => { const f = inp.files && inp.files[0]; if (f) nbSetFile(w, f); }; inp.click(); }
+  async function nbSetFile(w, f) {
+    const kind = /^image\//.test(f.type) ? "image" : /^video\//.test(f.type) ? "video" : /^audio\//.test(f.type) ? "audio" : "file", id = uid("b");
+    try { await nbBlobPut(id, f); } catch (e) { toast("Couldn’t store the file"); return; }
+    delete w.dataset.src; Object.assign(w.dataset, { w: kind, blob: id, name: f.name, size: String(f.size), type: f.type || "" });
+    nbDraw(w); const ed = w.closest(".nb"); if (ed) nbLater(ed);
+  }
+  function nbSetUrl(w) {
+    const inp = w.querySelector(".nb-url"); let u = (inp && inp.value || "").trim(); if (!u) return inp && inp.focus();
+    if (!/^[a-z][\w+.-]*:\/\//i.test(u)) u = "https://" + u;
+    if (!nbUrl(u)) { toast("Use a link that starts with https://"); return; }
+    if (w.dataset.w === "video" && nbYt(u)) w.dataset.w = "embed";
+    if (w.dataset.w === "file") { let n = ""; try { n = decodeURIComponent(u.split(/[?#]/)[0].split("/").pop()); } catch (e) { /* keep the host */ } w.dataset.name = n || nbHost(u); }
+    w.dataset.src = u; nbDraw(w); const ed = w.closest(".nb"); if (!ed) return; nbLater(ed); nbCaret(nbAfterW(w), "start");
+  }
+
+  /* pickers: a searchable list (notes, canvases, languages) and emoji */
+  function nbListPick(rect, items, ph, onPick) {
+    closeMenu(); let q = "", act = Math.max(0, items.findIndex(x => x.check)), hits = items;
+    const m = menuEl = document.createElement("div"); menuItems = []; m.className = "menu tg-pick nb-pick";
+    m.innerHTML = `<label class="tg-pick-q">${ic("search", 13)}<input placeholder="${esc(ph)}" autocomplete="off" spellcheck="false" aria-label="${esc(ph)}"></label><div class="tg-pick-l"></div>`;
+    const inp = m.querySelector("input"), list = m.querySelector(".tg-pick-l");
+    const draw = () => { hits = items.filter(x => !q || (x.label + " " + (x.kw || "")).toLowerCase().includes(q.toLowerCase())); act = Math.min(act, Math.max(0, hits.length - 1));
+      list.innerHTML = hits.map((x, n) => `<div class="mi${n === act ? " on" : ""}" data-pk="${n}">${ic(x.icon || "file-text", 15)}<span>${esc(x.label)}</span>${x.check ? `<span class="ck">${ic("check", 14)}</span>` : ""}</div>`).join("") || `<div class="tg-pick-e">${items.length ? "Nothing found" : "Nothing here yet"}</div>`;
+      const on = list.querySelector(".mi.on"); if (on) on.scrollIntoView({ block: "nearest" }); };
+    const pick = n => { const x = hits[n]; if (!x) return; closeMenu(); onPick(x); };
+    m.addEventListener("click", e => { e.stopPropagation(); const r = e.target.closest("[data-pk]"); if (r) pick(+r.dataset.pk); });
+    inp.addEventListener("input", () => { q = inp.value.trim(); act = 0; draw(); });
+    inp.addEventListener("keydown", e => { if ((e.key === "ArrowDown" || e.key === "ArrowUp") && hits.length) { e.preventDefault(); act = (act + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; draw(); } else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); pick(act); } });
+    draw(); document.body.appendChild(m); nbPopAt(m, rect); inp.focus();
+  }
+  function nbEmojiPick(rect, onPick) {
+    closeMenu(); let q = "";
+    const m = menuEl = document.createElement("div"); menuItems = []; m.className = "menu tg-pick nb-emo";
+    m.innerHTML = `<label class="tg-pick-q">${ic("search", 13)}<input placeholder="Search emoji" autocomplete="off" spellcheck="false" aria-label="Search emoji"></label><div class="nb-emo-g"></div>`;
+    const inp = m.querySelector("input"), grid = m.querySelector(".nb-emo-g");
+    const draw = () => { const k = q.toLowerCase(), hits = NB_EMOJI.filter(([, n]) => !k || n.includes(k)); grid.innerHTML = hits.map(([e, n]) => `<button class="nb-emo-b" data-em="${e}" title="${esc(n.split(" ")[0])}">${e}</button>`).join("") || `<div class="tg-pick-e">No emoji found</div>`; };
+    const pick = em => { closeMenu(); onPick(em); };
+    m.addEventListener("click", e => { e.stopPropagation(); const b = e.target.closest("[data-em]"); if (b) pick(b.dataset.em); });
+    inp.addEventListener("input", () => { q = inp.value.trim(); draw(); });
+    inp.addEventListener("keydown", e => { if (e.key !== "Enter") return; e.preventDefault(); e.stopPropagation(); const b = grid.querySelector("[data-em]"); if (b) pick(b.dataset.em); });
+    draw(); document.body.appendChild(m); nbPopAt(m, rect); inp.focus();
+  }
+  function nbPagePick(ed, line, kind) {
+    const me = ed.dataset.nb, cv = kind.startsWith("canvas");
+    const items = cv ? D.canvases.map(b => ({ label: b.name || "Untitled canvas", icon: "layout-dashboard", val: b.id })) : D.notes.filter(n => n.id !== me).map(n => ({ label: n.title || "Untitled", icon: "file-text", val: n.id }));
+    nbListPick(nbCaretRect(), items, cv ? "Find a canvas" : "Find a note", x => { const w = nbAtom(ed, line, kind, { id: x.val }); nbCaret(nbAfterW(w), "start"); nbLater(ed); });
+  }
+
+  /* the "/" menu itself */
+  let nbSl = null;
+  const nbSlOn = () => !!nbSl && menuEl === nbSl.m;
+  function nbSlashOpen(ed, node, off) {
+    closeMenu();
+    const m = document.createElement("div"); m.className = "menu nb-slash"; m.innerHTML = `<div class="nb-sl-l"></div>`;
+    menuEl = m; menuItems = []; nbSl = { ed, node, off, q: "", act: 0, miss: 0, hits: [], m, list: m.firstChild };
+    m.addEventListener("mousedown", e => e.preventDefault()); // the caret stays in the page
+    m.addEventListener("click", e => { e.stopPropagation(); const r = e.target.closest("[data-sl]"); if (r) nbSlashPick(+r.dataset.sl); });
+    m.addEventListener("mousemove", e => { const r = e.target.closest("[data-sl]"); if (!r || !nbSl || +r.dataset.sl === nbSl.act) return; nbSl.act = +r.dataset.sl; nbSlashMark(false); });
+    document.body.appendChild(m); nbSlashDraw(); nbPopAt(m, nbCaretRect());
+  }
+  function nbSlashDraw() {
+    const s = nbSl; s.hits = nbFilter(s.q); s.act = Math.min(s.act, Math.max(0, s.hits.length - 1));
+    let g = null, h = "";
+    s.hits.forEach((it, n) => { if (!s.q && it.g !== g) { g = it.g; h += `<div class="mh label-mono">${esc(g)}</div>`; } h += `<div class="mi" data-sl="${n}">${ic(it.icon, 15)}<span>${esc(it.label)}</span>${it.hint ? `<span class="nb-sl-k">${esc(it.hint)}</span>` : ""}</div>`; });
+    s.list.innerHTML = h || `<div class="tg-pick-e">No matching blocks</div>`; nbSlashMark(true);
+  }
+  function nbSlashMark(scroll) { const s = nbSl; s.list.querySelectorAll(".mi").forEach(x => x.classList.toggle("on", +x.dataset.sl === s.act)); const on = scroll && s.list.querySelector(".mi.on"); if (on) on.scrollIntoView({ block: "nearest" }); }
+  function nbSlashClose() { if (nbSlOn()) closeMenu(); nbSl = null; }
+  function nbSlashSync() { // the query is what follows the "/"; moving away from it, or nothing matching for a while, closes the menu
+    if (!nbSlOn()) { nbSl = null; return; }
+    const s = nbSl, sel = getSelection();
+    if (!sel.isCollapsed || sel.anchorNode !== s.node || sel.anchorOffset <= s.off || s.node.data[s.off] !== "/") return nbSlashClose();
+    const q = s.node.data.slice(s.off + 1, sel.anchorOffset);
+    if (/^\s/.test(q) || q.length > 40) return nbSlashClose();
+    if (q === s.q) return;
+    s.q = q; s.act = 0; nbSlashDraw();
+    if (s.hits.length) s.miss = 0; else if (++s.miss > 3) nbSlashClose();
+  }
+  function nbSlashPick(n) {
+    const s = nbSl, it = s && s.hits[n]; if (!it) return;
+    nbSlashClose();
+    const sel = getSelection(), end = sel.anchorNode === s.node ? Math.max(sel.anchorOffset, s.off + 1) : s.off + 1 + s.q.length;
+    if (s.node.data[s.off] === "/") s.node.deleteData(s.off, Math.min(end, s.node.length) - s.off);
+    const line = nbLineOf(s.ed, s.node);
+    const r = document.createRange(); r.setStart(s.node, Math.min(s.off, s.node.length)); r.collapse(true); sel.removeAllRanges(); sel.addRange(r);
+    if (line && !line.textContent && !line.querySelector("br")) line.appendChild(document.createElement("br"));
+    nbRun(s.ed, line, it); nbPh(s.ed); nbLater(s.ed);
+  }
+  function nbRun(ed, line, it) {
+    if (it.turn) return nbTurn(ed, line, it.turn);
+    if (it.run === "hr") { const hr = nbPut(ed, line, document.createElement("hr")); return nbCaret(hr.nextElementSibling, "start"); }
+    if (it.run === "emoji") { const r = getSelection().getRangeAt(0).cloneRange();
+      return nbEmojiPick(nbCaretRect(), em => { ed.focus({ preventScroll: true }); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.execCommand("insertText", false, em); nbLater(ed); }); }
+    if (it.run) return nbPagePick(ed, line, it.run);
+    const w = nbAtom(ed, line, it.atom, it.atom === "code" ? { lang: it.lang || "Plain text" } : it.atom === "comment" ? { at: new Date().toISOString(), by: D.me } : null);
+    nbFocusAtom(w, it);
+  }
+  const NB_MD = { "#": "h1", "##": "h2", "###": "h3", "-": "ul", "*": "ul", "+": "ul", "1.": "ol", "[]": "todo", "[ ]": "todo", ">": "quote" };
+  const nbPosAt = (el, n) => { const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let t; while ((t = tw.nextNode())) { if (n <= t.data.length) return [t, n]; n -= t.data.length; } return null; };
+  function nbShortcut(ed, data) { // Markdown at the start of a paragraph: "# " heading, "- " list, "1. " numbered, "[] " to-do, "> " quote, "---", "```"
+    const s = getSelection(), n = s.anchorNode; if (!s.isCollapsed || !n || n.nodeType !== 3) return;
+    const line = nbLineOf(ed, n); if (!line) return;
+    const r = document.createRange(); r.setStart(line, 0); r.setEnd(n, s.anchorOffset); const typed = r.toString(), from = typed.length - data.length;
+    if (line.tagName === "LI" && typed === "```" && learnEd(ed)) { r.deleteContents(); return nbFocusAtom(nbAtom(ed, line, "code", { lang: "Plain text" })); }
+    if (line.tagName !== "P" || line.parentNode !== ed) return;
+    const m = typed.match(/^(#{1,3}|[-*+]|1\.|\[ ?\]|>)[  ]/);
+    if (m && m[0].length > from) { const p = nbPosAt(line, m[0].length); if (!p) return; const cut = document.createRange(); cut.setStart(line, 0); cut.setEnd(p[0], p[1]); cut.deleteContents(); nbTurn(ed, line, NB_MD[m[1]]); return; }
+    if (typed === "---") { r.deleteContents(); const hr = nbPut(ed, line, document.createElement("hr")); nbCaret(hr.nextElementSibling, "start"); }
+    else if (typed === "```") { r.deleteContents(); nbFocusAtom(nbAtom(ed, line, "code", { lang: "Plain text" })); }
+  }
+
+  /* the format bar for selected text: bold, italic, strikethrough, text colour, highlight, size */
+  let nbBarEl = null, nbPress = false, nbRaf = 0;
+  const NB_TC = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"];
+  const NB_SIZES = [["sm", "Small"], ["", "Normal"], ["lg", "Large"], ["xl", "Huge"]];
+  function nbBar() {
+    if (nbBarEl) return nbBarEl;
+    const b = nbBarEl = document.createElement("div"); b.className = "nb-bar";
+    b.innerHTML = `<button data-nbf="bold" title="Bold  ${MOD}+B">${ic("bold", 15)}</button><button data-nbf="italic" title="Italic  ${MOD}+I">${ic("italic", 15)}</button><button data-nbf="strikeThrough" title="Strikethrough">${ic("strikethrough", 15)}</button><span class="nb-bar-s"></span>`
+      + `<button data-nbf="c" title="Text colour">${ic("baseline", 15)}${ic("chevron-down", 11)}</button><button data-nbf="h" title="Highlight">${ic("highlighter", 15)}${ic("chevron-down", 11)}</button><span class="nb-bar-s"></span><button data-nbf="s" title="Text size">${ic("a-large-small", 15)}${ic("chevron-down", 11)}</button><div class="nb-bar-p"></div>`;
+    b.addEventListener("mousedown", e => {
+      e.preventDefault(); e.stopPropagation(); // the selection stays; the page's own mousedown never sees a click on the bar
+      const x = e.target.closest("[data-nbf],[data-nbv]"); if (!x) return;
+      if (x.dataset.nbv !== undefined) { const [k, v] = x.dataset.nbv.split(":"); nbMark(k, v || null); nbBarPop(null); return; }
+      const f = x.dataset.nbf;
+      if (/^(bold|italic|strikeThrough)$/.test(f)) { document.execCommand(f); const ed = nbEdOf(getSelection().anchorNode); if (ed) nbLater(ed); nbBarSync(); return; }
+      nbBarPop(b.dataset.pop === f ? null : f);
+    });
+    document.body.appendChild(b); return b;
+  }
+  const nbMarkAt = k => { const n = getSelection().anchorNode, el = n && (n.nodeType === 3 ? n.parentNode : n), m = el && el.closest && el.closest(`[data-${k}]`); return m && nbEdOf(m) ? m.getAttribute("data-" + k) : ""; };
+  function nbBarPop(k) {
+    if (!nbBarEl) return; const b = nbBarEl, p = b.querySelector(".nb-bar-p"); b.dataset.pop = k || ""; p.innerHTML = "";
+    b.querySelectorAll("[data-nbf]").forEach(x => x.classList.toggle("open", x.dataset.nbf === k));
+    if (!k) return;
+    const cur = nbMarkAt(k);
+    p.innerHTML = k === "s" ? NB_SIZES.map(([v, l]) => `<button class="nb-bar-o${cur === v ? " on" : ""}" data-nbv="s:${v}"><span class="nb-sz-${v || "n"}">${l}</span></button>`).join("")
+      : `<div class="nb-bar-l label-mono">${k === "c" ? "Text colour" : "Highlight"}</div><div class="nb-sw">${["", ...NB_TC].map(c => `<button class="nb-sw-b${cur === c ? " on" : ""}" data-nbv="${k}:${c}" title="${c ? c[0].toUpperCase() + c.slice(1) : k === "c" ? "Default" : "None"}"><span data-${k}="${c}">A</span></button>`).join("")}</div>`;
+    const btn = b.querySelector(`[data-nbf="${k}"]`); p.style.left = btn.offsetLeft + "px";
+  }
+  function nbBarSync() {
+    const s = getSelection(), ed = s.rangeCount && !s.isCollapsed ? nbEdOf(s.anchorNode) : null;
+    if (!ed || nbPress || ed !== nbEdOf(s.focusNode) || !s.toString().trim()) return nbBarHide();
+    const b = nbBar(), r = s.getRangeAt(0).getBoundingClientRect();
+    b.classList.add("on");
+    ["bold", "italic", "strikeThrough"].forEach(c => b.querySelector(`[data-nbf="${c}"]`).classList.toggle("on", document.queryCommandState(c)));
+    const bw = b.offsetWidth, bh = b.offsetHeight;
+    b.style.left = Math.max(8, Math.min(r.left + r.width / 2 - bw / 2, innerWidth - bw - 8)) + "px";
+    b.style.top = (r.top - bh - 8 < 8 ? r.bottom + 8 : r.top - bh - 8) + "px";
+  }
+  function nbBarHide() { if (nbBarEl && nbBarEl.classList.contains("on")) { nbBarEl.classList.remove("on"); nbBarPop(null); } }
+  function nbSplitOut(a, p) { // take node p out of mark a: a splits into the part before and the part after
+    const r1 = document.createRange(); r1.setStart(a, 0); r1.setEndBefore(p);
+    const r2 = document.createRange(); r2.setStartAfter(p); r2.setEnd(a, a.childNodes.length);
+    const f1 = r1.extractContents(), f2 = r2.extractContents();
+    if (f1.textContent) { const c = a.cloneNode(false); c.appendChild(f1); a.before(c); }
+    if (f2.textContent) { const c = a.cloneNode(false); c.appendChild(f2); a.after(c); }
+    a.replaceWith(...a.childNodes);
+  }
+  function nbMark(k, v) { // text colour (c), highlight (h) or size (s) on the selected text; v null takes it off
+    const sel = getSelection(); if (!sel.rangeCount || sel.isCollapsed) return;
+    const r = sel.getRangeAt(0), ed = nbEdOf(sel.anchorNode); if (!ed) return;
+    let top = r.commonAncestorContainer; if (top.nodeType === 3) top = top.parentNode;
+    const tw = document.createTreeWalker(top, NodeFilter.SHOW_TEXT), parts = []; let t;
+    while ((t = tw.nextNode())) if (r.intersectsNode(t) && t.data.length && ed.contains(t) && !t.parentNode.closest(".nb-w")) parts.push([t, t === r.startContainer ? r.startOffset : 0, t === r.endContainer ? r.endOffset : t.data.length]);
+    const out = [];
+    parts.forEach(([t, a, b]) => { if (a >= b) return; if (b < t.data.length) t.splitText(b); if (a > 0) t = t.splitText(a); out.push(t); });
+    if (!out.length) return;
+    out.forEach(t => {
+      let a; while ((a = t.parentNode.closest(`[data-${k}]`)) && ed.contains(a) && a !== ed) nbSplitOut(a, t);
+      if (v) { const sp = document.createElement("span"); sp.setAttribute("data-" + k, v); t.before(sp); sp.appendChild(t); }
+    });
+    ed.querySelectorAll("span[data-c],span[data-h],span[data-s]").forEach(x => { // neighbours with the same marks become one
+      if (!x.isConnected) return; if (!x.textContent) { x.remove(); return; }
+      const key = y => [...y.attributes].map(a => a.name + "=" + a.value).sort().join("&");
+      let n = x.nextSibling; while (n && n.nodeType === 1 && n.tagName === "SPAN" && key(n) === key(x)) { x.append(...n.childNodes); n.remove(); n = x.nextSibling; }
+    });
+    const nr = document.createRange(); nr.setStart(out[0], 0); nr.setEnd(out[out.length - 1], out[out.length - 1].data.length); sel.removeAllRanges(); sel.addRange(nr);
+    nbLater(ed); nbBarSync();
+  }
+
+  /* wiring */
+  let nbWSel = null; // the block picked by a click (outlined): Delete or Backspace removes it
+  function nbWDrop() { if (!nbWSel) return; nbWSel.classList.remove("is-sel"); const ed = nbWSel.closest(".nb"); if (ed) ed.classList.remove("has-wsel"); nbWSel = null; }
+  function nbWPick(w) {
+    nbWDrop(); const ed = w.closest(".nb"); if (!ed) return;
+    nbWSel = w; w.classList.add("is-sel"); ed.classList.add("has-wsel"); // the caret hides while a block is picked
+    if (document.activeElement !== ed) ed.focus({ preventScroll: true });
+    const r = document.createRange(); r.setStartAfter(w); r.collapse(true); const sl = getSelection(); sl.removeAllRanges(); sl.addRange(r);
+  }
+  const nbWNear = (w, back) => { let x = w; while ((x = back ? x.previousElementSibling : x.nextElementSibling) && (x.classList.contains("nb-w") || x.tagName === "HR")); return x; };
+  function nbWDel(w, back) { // the block goes; the caret moves to the line before (Backspace) or after (Delete); the toast can bring it back
+    const ed = w.closest(".nb[data-nb]"); nbWDrop(); if (!ed) return;
+    nbSave(ed); const snap = JSON.stringify({ notes: D.notes, decks: D.decks });
+    const li = w.parentNode.tagName === "LI" ? w.parentNode : null;
+    if (li) {
+      w.remove();
+      if (li.textContent.trim() || li.querySelector(".nb-w,ul,ol")) nbCaretLi(li, true);
+      else { const pv = li.previousElementSibling, nx = li.nextElementSibling, to = back ? pv || nx : nx || pv;
+        if (to) { li.remove(); nbCaretLi(to, to === pv); } else { li.replaceChildren(document.createElement("br")); nbCaret(li, "start"); } }
+    } else {
+      const prev = nbWNear(w, true), next = nbWNear(w, false), box = w.parentNode, to = back ? prev || next : next || prev;
+      w.remove();
+      if (to) nbCaret(to, to === prev ? "end" : "start"); else { const p = nbP(); box.appendChild(p); nbCaret(p, "start"); }
+    }
+    if (learnEd(ed)) fcMark(ed); nbPh(ed); nbSave(ed); undoToast("Block deleted", snap);
+  }
+  function nbWKey(e, ed, w) { // keys while a block is picked
+    const k = e.key, stop = () => { e.preventDefault(); e.stopImmediatePropagation(); };
+    if (k === "Backspace" || k === "Delete") { stop(); return nbWDel(w, k === "Backspace"); }
+    const li = w.parentNode.tagName === "LI" ? w.parentNode : null;
+    if (k === "Enter") { stop(); nbWDrop(); const p = li ? nbLi() : nbP(); (li || w).after(p); nbCaret(p, "start"); nbPh(ed); nbLater(ed); return; }
+    if (li && (k === "ArrowUp" || k === "ArrowLeft")) { stop(); nbWDrop(); return nbCaretLi(li, true); } // the point's own line (typing there gives the picture a label)
+    if (li && (k === "ArrowDown" || k === "ArrowRight" || k === "Escape")) { stop(); nbWDrop(); let n = li.nextElementSibling; if (!n) { n = nbLi(); li.after(n); nbLater(ed); } return nbCaretLi(n, false); }
+    if (k === "ArrowUp" || k === "ArrowLeft") { stop(); const x = nbWNear(w, true); nbWDrop(); if (x) nbCaret(x, "end"); else { const p = nbP(); w.before(p); nbCaret(p, "start"); } return; }
+    if (k === "ArrowDown" || k === "ArrowRight" || k === "Escape") { stop(); const x = nbWNear(w, false); nbWDrop(); if (x) nbCaret(x, "start"); else { const p = nbP(); w.after(p); nbCaret(p, "start"); nbLater(ed); } return; }
+    if (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) return stop(); // typing does not replace the block
+    if (!/^(Shift|Control|Meta|Alt|CapsLock)$/.test(k)) nbWDrop();
+  }
+  document.addEventListener("focusin", e => { if (nbWSel && e.target !== nbWSel.closest(".nb")) nbWDrop(); });
+  let nbSelDel = false; // the next input replaces a selection
+  document.addEventListener("beforeinput", e => { nbSelDel = e.target.classList && e.target.classList.contains("nb") && !getSelection().isCollapsed; }, true);
+  function nbTidyLists(ed) {
+    const s = getSelection(); if (!s.rangeCount) return;
+    const line = nbLineOf(ed, s.anchorNode), full = el => !!el.textContent.trim() || !!el.querySelector(".nb-w,img,hr");
+    let top = line; while (top && top.parentNode !== ed && !(top.parentNode.classList && top.parentNode.classList.contains("nb-callout"))) top = top.parentNode;
+    if (!top) return;
+    [top.previousElementSibling, top, top.nextElementSibling].filter(b => b && /^(UL|OL)$/.test(b.tagName)).forEach(list => {
+      [...list.querySelectorAll("li")].reverse().forEach(li => { if (!full(li) && !li.contains(line)) li.remove(); });
+      [...list.querySelectorAll("ul,ol")].reverse().forEach(x => { if (!x.querySelector("li")) x.remove(); });
+      if (!list.querySelector("li")) list.remove();
+    });
+    if (line && line.isConnected && line.tagName === "LI" && !full(line)) {
+      line.querySelectorAll("ul,ol").forEach(x => x.remove());
+      if (top.isConnected && /^(UL|OL)$/.test(top.tagName) && !full(top)) nbTurn(ed, line, "p");
+    }
+    if (!ed.firstElementChild) { const p = nbP(); ed.appendChild(p); nbCaret(p, "start"); }
+  }
+  document.addEventListener("input", e => {
+    const t = e.target, ed = t.closest && t.closest(".nb"); if (!ed) return;
+    const w = t.closest(".nb-w");
+    if (w) {
+      if (t.classList.contains("nb-code-in")) nbCodeSync(w);
+      else if (t.classList.contains("nb-math-in")) { w.dataset.tex = t.value; nbMathView(w); }
+      else if (t.classList.contains("nb-cap")) w.dataset.cap = t.innerText.trim();
+      else if (t.classList.contains("nb-cm-t")) w.dataset.text = t.innerText.trim();
+      else return; // a link field: nothing to keep until Embed
+      return nbLater(ed);
+    }
+    if (t !== ed) return;
+    nbFix(ed);
+    const data = e.inputType === "insertText" ? e.data || "" : ""; // typed text, also when it arrives in one piece (IME, autocorrect)
+    if (data.includes("/")) { const s = getSelection(), n = s.anchorNode, o = s.anchorOffset, at = o - (data.length - data.lastIndexOf("/"));
+      if (s.isCollapsed && n && n.nodeType === 3 && n.data[at] === "/" && (at < 1 || /\s/.test(n.data[at - 1]))) { nbSlashOpen(ed, n, at); nbSlashSync(); } }
+    else if (nbSlOn()) nbSlashSync();
+    else if (/[  `-]/.test(data)) nbShortcut(ed, data);
+    if (e.inputType === "insertParagraph") { const l = nbLineOf(ed, getSelection().anchorNode); if (l && l.tagName === "LI") l.removeAttribute("data-done");
+      // in a learn note, Enter after "front ===" starts the list that is its back
+      const pv = l && l.previousElementSibling;
+      if (l && l.tagName === "P" && nbBlank(l) && pv && /^(P|H2|H3|H4)$/.test(pv.tagName) && learnEd(ed) && /(^|[^=!<>])===\s*$/.test(pv.textContent)) nbTurn(ed, l, "ul"); }
+    if (nbSelDel) { nbSelDel = false; nbTidyLists(ed); }
+    if (learnEd(ed)) { const ln = e.inputType === "insertText" ? nbLineOf(ed, getSelection().anchorNode) : null; fcArrows(ed, ln); if (ln && data.endsWith("=")) fcAutoList(ed, ln); fcMark(ed); }
+    nbPh(ed); nbLater(ed);
+  });
+  document.addEventListener("keydown", e => {
+    const t = e.target; if (!t.classList) return;
+    if (nbWSel) { if (!nbWSel.isConnected) nbWSel = null; else if (t.classList.contains("nb") && t.contains(nbWSel)) return nbWKey(e, t, nbWSel); }
+    if (nbSlOn() && t === nbSl.ed) { // the "/" menu is open: arrows move, Enter or Tab picks, Esc closes
+      const n = nbSl.hits.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); if (n) { nbSl.act = (nbSl.act + (e.key === "ArrowDown" ? 1 : -1) + n) % n; nbSlashMark(true); } }
+      else if (e.key === "Enter" || e.key === "Tab") { if (!n) return nbSlashClose(); e.preventDefault(); e.stopPropagation(); nbSlashPick(nbSl.act); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); nbSlashClose(); }
+      return;
+    }
+    if (t.classList.contains("nb-code-in")) { if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); document.execCommand("insertText", false, "  "); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); const nx = nbAfterW(t.closest(".nb-w")); if (nx) nbCaret(nx, "start"); } return; }
+    if (t.classList.contains("nb-math-in")) { if ((e.key === "Enter" && !e.shiftKey) || e.key === "Escape") { e.preventDefault(); e.stopPropagation(); nbMathEdit(t.closest(".nb-w"), false); } return; }
+    if (t.classList.contains("nb-url")) { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); nbSetUrl(t.closest(".nb-w")); } return; }
+    if (e.key === "Escape" && nbBarEl && nbBarEl.classList.contains("on") && t.classList.contains("nb")) { e.preventDefault(); e.stopPropagation(); getSelection().collapseToEnd(); nbBarHide(); return; }
+    if (!t.classList.contains("nb") || e.isComposing) return;
+    const ed = t, s = getSelection(); if (!s.rangeCount) return;
+    const line = nbLineOf(ed, s.anchorNode); if (!line) return;
+    const edge = start => { const r = document.createRange(); r.selectNodeContents(line); if (start) r.setEnd(s.anchorNode, s.anchorOffset); else r.setStart(s.focusNode, s.focusOffset); return !r.toString(); };
+    const inCallout = line.parentNode.classList && line.parentNode.classList.contains("nb-callout");
+    if (e.key === "Enter" && !e.shiftKey && s.isCollapsed) {
+      if (/^(H2|H3|H4|BLOCKQUOTE)$/.test(line.tagName) && edge(false)) { e.preventDefault(); const p = nbP(); line.after(p); nbCaret(p, "start"); nbPh(ed); nbLater(ed); return; }
+      const w0 = line.tagName === "LI" && [...line.children].find(x => x.classList.contains("nb-w"));
+      if (w0) { const r = document.createRange(); r.setStart(s.anchorNode, s.anchorOffset); r.setEndBefore(w0);
+        if (!r.toString().trim()) { e.preventDefault(); const n = nbLi(); line.after(n); nbCaret(n, "start"); nbPh(ed); nbLater(ed); return; } }
+      if (inCallout && line === line.parentNode.lastElementChild && nbBlank(line) && line.parentNode.children.length > 1) { e.preventDefault(); line.parentNode.after(line); nbCaret(line, "start"); nbPh(ed); nbLater(ed); return; }
+    }
+    if (e.key === "Backspace" && s.isCollapsed && edge(true)) { // at the start of a line: back to plain text first
+      if (/^(H2|H3|H4|BLOCKQUOTE)$/.test(line.tagName) || (line.tagName === "LI" && !line.parentNode.parentNode.closest("li"))) { e.preventDefault(); nbTurn(ed, line, "p", "start"); nbPh(ed); nbLater(ed); return; }
+      if (inCallout && line === line.parentNode.firstElementChild) { e.preventDefault(); const c = line.parentNode; c.before(...c.children); c.remove(); nbCaret(line, "start"); nbLater(ed); return; }
+      const prev = line.parentNode === ed && line.previousElementSibling; // a block of its own above: a divider goes, a media block is picked first
+      if (prev && (prev.tagName === "HR" || prev.classList.contains("nb-w"))) { e.preventDefault();
+        if (prev.tagName === "HR") prev.remove(); else { if (nbBlank(line) && line.nextElementSibling) line.remove(); nbWPick(prev); }
+        nbPh(ed); nbLater(ed); return; }
+      const lastW = prev && /^(UL|OL)$/.test(prev.tagName) && nbLastPointW(prev);
+      if (lastW) { e.preventDefault(); if (nbBlank(line) && line.nextElementSibling) line.remove(); nbWPick(lastW); nbPh(ed); nbLater(ed); return; }
+    }
+    if (e.key === "Delete" && s.isCollapsed && edge(false)) {
+      const nx = line.parentNode === ed && line.nextElementSibling;
+      if (nx && nx.classList.contains("nb-w")) { e.preventDefault(); nbWPick(nx); return; }
+    }
+    if (e.key === "Tab" && line.tagName === "LI") { e.preventDefault(); document.execCommand(e.shiftKey ? "outdent" : "indent"); ed.querySelectorAll(".nb-tasks ul:not(.nb-tasks)").forEach(u => u.classList.add("nb-tasks")); nbLater(ed); }
+  }, true);
+  document.addEventListener("click", e => {
+    const t = e.target; if (!t.closest) return;
+    // the app's own click handler comes later and would close a picker opened here at once
+    if (t.classList.contains("nb-callout") && e.offsetX < 42 && e.offsetY < 40) { const ed = t.closest(".nb"); if (ed) { e.stopImmediatePropagation(); nbEmojiPick(t.getBoundingClientRect(), em => { t.dataset.icon = em; nbLater(ed); }); } return; }
+    const b = t.closest("[data-nbw]"); if (!b) return; const w = b.closest(".nb-w"), ed = b.closest(".nb"); if (!w || !ed) return;
+    e.stopImmediatePropagation();
+    const a = b.dataset.nbw, d = w.dataset;
+    if (a === "del") { const nx = w.nextElementSibling; w.remove(); if (!ed.firstElementChild) ed.appendChild(nbP()); nbLater(ed); nbCaret(nx && nx.isConnected ? nx : ed.lastElementChild, "start"); }
+    else if (a === "upload") nbUpload(w);
+    else if (a === "seturl") nbSetUrl(w);
+    else if (a === "open") { if (d.w === "file") { (d.blob ? nbBlobUrl(d.blob) : Promise.resolve(nbUrl(d.src))).then(u => { if (u) window.open(u, "_blank", "noopener"); }); } else go((/^canvas/.test(d.w) ? "work/canvas/" : "work/notes/") + d.id); }
+    else if (a === "dl") nbBlobUrl(d.blob).then(u => { if (!u) return; const x = document.createElement("a"); x.href = u; x.download = d.name || "file"; x.click(); });
+    else if (a === "copy") { const ta = w.querySelector(".nb-code-in"); navigator.clipboard.writeText(ta ? ta.value : d.code || "").then(() => toast("Code copied"), () => {}); }
+    else if (a === "lang") nbListPick(b.getBoundingClientRect(), NB_LANGS.map(l => ({ label: l, kw: NB_LANG_KW[l], icon: "code-xml", check: l === (d.lang || "Plain text") })), "Find a language", x => { d.lang = x.label; b.innerHTML = esc(x.label) + ic("chevron-down", 12); nbCodeSync(w); nbLater(ed); w.querySelector(".nb-code-in").focus(); });
+    else if (a === "math") nbMathEdit(w, true);
+    else if (a === "math-done") nbMathEdit(w, false);
+  });
+  document.addEventListener("mousedown", e => {
+    const t = e.target; if (!t.closest) return;
+    if (t.closest(".nb-bar")) return;
+    const wd = t.closest(".nb[data-nb] .nb-w"), fld = wd && t.closest('textarea,input,select,[contenteditable="true"]');
+    if (nbWSel && wd !== nbWSel) nbWDrop();
+    if (wd && e.button === 0 && !(fld && wd.contains(fld))) { if (!t.closest("video,audio")) e.preventDefault(); nbWPick(wd); return; }
+    if (t.tagName === "LI" && t.parentNode.classList.contains("nb-tasks") && e.offsetX < 24 && t.closest(".nb")) { e.preventDefault(); t.toggleAttribute("data-done"); nbLater(t.closest(".nb")); return; }
+    if (t.classList.contains("nb-callout") && e.offsetX < 42 && e.offsetY < 40) e.preventDefault(); // the icon: picked on click
+    nbPress = e.button === 0 && !!t.closest(".nb"); if (!nbPress) nbBarHide();
+  });
+  document.addEventListener("mouseup", () => { if (!nbPress) return; nbPress = false; cancelAnimationFrame(nbRaf); nbRaf = requestAnimationFrame(nbBarSync); });
+  document.addEventListener("selectionchange", () => {
+    if (nbSlOn()) nbSlashSync();
+    const a = document.activeElement; if (a && a.classList && a.classList.contains("nb")) nbPh(a);
+    cancelAnimationFrame(nbRaf); nbRaf = requestAnimationFrame(nbBarSync);
+  });
+  document.addEventListener("focusout", e => { const t = e.target; if (!t.classList) return;
+    if (t.classList.contains("nb")) { nbPh(t); if (nbDirty === t) nbSave(t); }
+    if (t.classList.contains("nb-math-in")) { const w = t.closest(".nb-w"); if (w && !(e.relatedTarget && w.contains(e.relatedTarget))) { w.classList.remove("is-edit"); nbMathView(w); } } });
+  addEventListener("scroll", () => { if (nbBarEl && nbBarEl.classList.contains("on")) { cancelAnimationFrame(nbRaf); nbRaf = requestAnimationFrame(nbBarSync); } }, true);
+  document.addEventListener("paste", e => { // plain text in, files become blocks
+    const ed = e.target.closest && e.target.closest(".nb"); if (!ed || e.target.closest("textarea,input")) return;
+    const cd = e.clipboardData; if (!cd) return; e.preventDefault();
+    const inAtom = e.target.closest(".nb-w"), files = [...cd.files];
+    if (files.length && !inAtom) { let at = nbLineOf(ed, getSelection().anchorNode); files.forEach(f => { const w = nbAtom(ed, at, "file", {}); at = w; nbSetFile(w, f); }); return; }
+    const text = (cd.getData("text/plain") || "").replace(/\r\n?/g, "\n"); if (!text) return;
+    if (inAtom) { document.execCommand("insertText", false, text); return; }
+    text.split("\n").forEach((l, i) => { if (i) document.execCommand("insertParagraph"); if (l) document.execCommand("insertText", false, l); });
+    nbLater(ed);
+  });
+  document.addEventListener("dragover", e => { const ed = e.target.closest && e.target.closest(".nb"); if (ed && e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault(); });
+  document.addEventListener("drop", e => {
+    const ed = e.target.closest && e.target.closest(".nb"); if (!ed || !e.dataTransfer || !e.dataTransfer.files.length) return; e.preventDefault();
+    let at = nbLineOf(ed, e.target.nodeType === 1 && e.target !== ed ? e.target : getSelection().anchorNode);
+    [...e.dataTransfer.files].forEach(f => { const w = nbAtom(ed, at, "file", {}); at = w; nbSetFile(w, f); });
+  });
   // canvas boards: the board in the route, else the first one; item helpers search every board
   const curBoard = () => { const p = S.route.split("/"); return (p[1] === "canvas" && D.canvases.find(b => b.id === p[2])) || D.canvases[0]; };
   const boardOf = id => D.canvases.find(b => b.items.some(c => c.id === id));
   const cvFind = id => { const b = boardOf(id); return b && b.items.find(c => c.id === id); };
+  // arrows between cards: board.links [{ id, from, to, label?, dash?, head?: "both" | "none" }], drawn from where the cards are on screen
+  const cvBox = el => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
+  const CV_SIDE = { t: [0, -1], r: [1, 0], b: [0, 1], l: [-1, 0] };
+  function cvSides(a, b) { // the sides of a and b that face each other
+    const gx = Math.max(a.x - b.x - b.w, b.x - a.x - a.w), gy = Math.max(a.y - b.y - b.h, b.y - a.y - a.h);
+    if (gx >= gy) return a.x + a.w / 2 <= b.x + b.w / 2 ? ["r", "l"] : ["l", "r"];
+    return a.y + a.h / 2 <= b.y + b.h / 2 ? ["b", "t"] : ["t", "b"];
+  }
+  const cvAt = (o, sd, f) => sd === "l" ? [o.x, o.y + o.h * f] : sd === "r" ? [o.x + o.w, o.y + o.h * f] : sd === "t" ? [o.x + o.w * f, o.y] : [o.x + o.w * f, o.y + o.h]; // f: how far along the side
+  function cvCurve(s, ds, e, de) { // a soft curve that leaves and enters straight out of the sides
+    const k = Math.max(20, Math.min(120, Math.hypot(e[0] - s[0], e[1] - s[1]) / 2));
+    return { s, e, ds, de, c1: [s[0] + ds[0] * k, s[1] + ds[1] * k], c2: [e[0] + de[0] * k, e[1] + de[1] * k] };
+  }
+  const cvRoute = (a, b, f = [.5, .5]) => { const sd = cvSides(a, b); return cvCurve(cvAt(a, sd[0], f[0]), CV_SIDE[sd[0]], cvAt(b, sd[1], f[1]), CV_SIDE[sd[1]]); };
+  const cvHead = (p, d) => { const L = 10, W = 5, x = p[0] - d[0] * L, y = p[1] - d[1] * L; return `M${p} L${x - d[1] * W},${y + d[0] * W} L${x + d[1] * W},${y - d[0] * W}Z`; }; // tip at p, pointing along d
+  function cvPaint(host, links, opt) { // host holds the cards as .cv-item[data-cv]; opt { sel, edit } only on the canvas page
+    opt = opt || {};
+    let svg = host.querySelector(":scope > svg.cv-links");
+    if (!svg) { svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("class", "cv-links"); svg.setAttribute("aria-hidden", "true"); host.prepend(svg); }
+    const box = {}; host.querySelectorAll(":scope > .cv-item[data-cv]").forEach(el => box[el.dataset.cv] = cvBox(el));
+    // arrows that meet the same side of a card spread out along it, in the order of the cards at their other end
+    const ok = (links || []).filter(l => box[l.from] && box[l.to]), slots = {}, frac = new Map();
+    ok.forEach(l => { const sd = cvSides(box[l.from], box[l.to]); frac.set(l, [.5, .5]);
+      [[l.from + "|" + sd[0], 0, box[l.to]], [l.to + "|" + sd[1], 1, box[l.from]]].forEach(([key, end, o]) => (slots[key] = slots[key] || []).push({ l, end, o })); });
+    Object.keys(slots).forEach(key => {
+      const list = slots[key], sd = key.slice(key.lastIndexOf("|") + 1), v = sd === "l" || sd === "r"; if (list.length < 2) return;
+      list.sort((p, q) => v ? p.o.y + p.o.h / 2 - q.o.y - q.o.h / 2 : p.o.x + p.o.w / 2 - q.o.x - q.o.w / 2);
+      list.forEach((p, i) => { frac.get(p.l)[p.end] = (i + 1) / (list.length + 1); });
+    });
+    const mids = {}; let g = "";
+    ok.forEach(l => {
+      const a = box[l.from], b = box[l.to];
+      const r = cvRoute(a, b, frac.get(l)), hd = l.head || "end", cut = 6; // the line stops short of a head so the tip stays sharp
+      const s = hd === "both" ? [r.s[0] + r.ds[0] * cut, r.s[1] + r.ds[1] * cut] : r.s, e = hd !== "none" ? [r.e[0] + r.de[0] * cut, r.e[1] + r.de[1] * cut] : r.e, d = `M${s} C${r.c1} ${r.c2} ${e}`;
+      mids[l.id] = [(r.s[0] + 3 * r.c1[0] + 3 * r.c2[0] + r.e[0]) / 8, (r.s[1] + 3 * r.c1[1] + 3 * r.c2[1] + r.e[1]) / 8];
+      g += `<g class="cv-ln${l.id === opt.sel ? " on" : ""}${l.dash ? " dash" : ""}" data-ln="${esc(l.id)}"><path class="cv-hit" d="${d}"/><path class="cv-path" d="${d}"/>${hd !== "none" ? `<path class="cv-head" d="${cvHead(r.e, [-r.de[0], -r.de[1]])}"/>` : ""}${hd === "both" ? `<path class="cv-head" d="${cvHead(r.s, [-r.ds[0], -r.ds[1]])}"/>` : ""}</g>`;
+    });
+    svg.innerHTML = g;
+    // labels sit on the middle of their arrow; kept by id, so one being typed in is left alone
+    const want = (links || []).filter(l => mids[l.id] && (l.label || l.id === opt.edit));
+    host.querySelectorAll(":scope > .cv-lbl").forEach(el => { if (!want.some(l => l.id === el.dataset.lbl)) el.remove(); });
+    want.forEach(l => {
+      let el = [...host.querySelectorAll(":scope > .cv-lbl")].find(x => x.dataset.lbl === l.id);
+      if (!el) { el = document.createElement("div"); el.className = "cv-lbl"; el.dataset.lbl = l.id; svg.after(el); }
+      if (el !== document.activeElement && el.textContent !== (l.label || "")) el.textContent = l.label || "";
+      el.classList.toggle("on", l.id === opt.sel);
+      el.style.left = mids[l.id][0] + "px"; el.style.top = mids[l.id][1] + "px";
+    });
+    return mids;
+  }
+  // drawing on a canvas: board.ink [{ id, k: "p" pen | "m" highlighter, c: colour, p: [x, y, width, x, y, width, …] }]
+  // board.bg: dots (no value), blank, grid (squared, like a maths exercise book) or lines
+  const INK_C = { ink: "var(--text-primary)", red: "#e03131", blue: "#1c7ed6", green: "#2f9e44", orange: "#f08c00", purple: "#9c36b5" };
+  const INK_M = { yellow: "#fcc419", green: "#8ce99a", blue: "#74c0fc", pink: "#f783ac", orange: "#ffa94d" };
+  const CV_BGS = [["dots", "Dotted", "grip"], ["blank", "Blank", "square"], ["grid", "Squared", "grid-3x3"], ["lines", "Lined", "rows-3"]];
+  const inkF = v => Math.round(v * 10) / 10;
+  function inkRuns(p) { // a pen stroke as runs of nearly even width; their round ends overlap, so the line never shows a gap, even in sharp turns
+    const n = p.length / 3, out = []; let a = 0;
+    for (let i = 1; i <= n; i++) {
+      if (i < n && Math.abs(p[i * 3 + 2] - p[a * 3 + 2]) <= .3 && i - a < 32) continue;
+      const b = Math.min(i, n - 1); if (b === a && out.length) break;
+      const seg = p.slice(a * 3, b * 3 + 3); let w = 0; for (let j = 2; j < seg.length; j += 3) w += seg[j];
+      out.push([inkLine(seg), w / (seg.length / 3)]); a = b;
+    }
+    return out;
+  }
+  function inkLine(p) { // an even, smoothed line (the highlighter, and each run of the pen)
+    const n = p.length / 3, X = i => p[i * 3].toFixed(1), Y = i => p[i * 3 + 1].toFixed(1); if (!n) return "";
+    let d = `M${X(0)},${Y(0)}`; for (let i = 1; i < n - 1; i++) d += `Q${X(i)},${Y(i)} ${((p[i * 3] + p[i * 3 + 3]) / 2).toFixed(1)},${((p[i * 3 + 1] + p[i * 3 + 4]) / 2).toFixed(1)}`;
+    return d + `L${X(n - 1)},${Y(n - 1)}`;
+  }
+  const inkCol = s => s.k === "m" ? INK_M[s.c] || INK_M.yellow : INK_C[s.c] || INK_C.ink;
+  function inkPath(s) {
+    if (!s || !s.p || !s.p.length) return "";
+    if (s.sh) { // a clean shape (sh): straight lines from corner to corner, closed (cl) unless it is a line
+      const p = s.p, pts = []; for (let i = 0; i < p.length; i += 3) pts.push(p[i].toFixed(1) + "," + p[i + 1].toFixed(1));
+      return `<path class="ink-sh${s.k === "m" ? " ink-m" : ""}" d="M${pts.join("L")}${s.cl ? "Z" : ""}" style="stroke:${inkCol(s)};stroke-width:${+p[2] || 3}px"/>`;
+    }
+    if (s.k === "m") return `<path class="ink-m" d="${inkLine(s.p)}" style="stroke:${inkCol(s)};stroke-width:${+s.p[2] || 16}px"/>`;
+    return `<g class="ink-p" style="stroke:${inkCol(s)}">${inkRuns(s.p).map(([d, w]) => `<path d="${d}" style="stroke-width:${w.toFixed(2)}px"/>`).join("")}</g>`;
+  }
+  const inkSeg = (q, ax, ay, bx, by) => { const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((q[0] - ax) * dx + (q[1] - ay) * dy) / l)) : 0; return Math.hypot(q[0] - ax - t * dx, q[1] - ay - t * dy); };
+  function inkResample(P, n) { // n points evenly spaced along a line
+    let len = 0; for (let i = 1; i < P.length; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
+    const step = len / (n - 1); if (!step) return P.slice();
+    const out = [P[0].slice()]; let acc = 0;
+    for (let i = 1; i < P.length; i++) {
+      let a = P[i - 1]; const b = P[i]; let d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      while (d > 0 && acc + d >= step) { const t = (step - acc) / d, q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; out.push(q); a = q; d = Math.hypot(b[0] - a[0], b[1] - a[1]); acc = 0; }
+      acc += d;
+    }
+    while (out.length < n) out.push(P[P.length - 1].slice());
+    return out.slice(0, n);
+  }
+  function inkRect(V) { // four corners close to right angles become a true rectangle; a nearly level one is made level
+    const ang = i => { const a = V[(i + 3) % 4], v = V[i], b = V[(i + 1) % 4], x1 = a[0] - v[0], y1 = a[1] - v[1], x2 = b[0] - v[0], y2 = b[1] - v[1]; return Math.abs(Math.atan2(x1 * y2 - y1 * x2, x1 * x2 + y1 * y2)); };
+    if ([0, 1, 2, 3].some(i => Math.abs(ang(i) - Math.PI / 2) > .27)) return V;
+    let sx = 0, sy = 0; for (let i = 0; i < 4; i++) { const a = V[i], b = V[(i + 1) % 4], t = Math.atan2(b[1] - a[1], b[0] - a[0]) * 4; sx += Math.cos(t); sy += Math.sin(t); }
+    let th = Math.atan2(sy, sx) / 4; if (Math.abs(th) < .07) th = 0;
+    const c = Math.cos(th), s = Math.sin(th), U = V.map(([x, y]) => x * c + y * s), W = V.map(([x, y]) => -x * s + y * c);
+    const lo = arr => { const t = arr.slice().sort((p, q) => p - q); return (t[0] + t[1]) / 2; }, hi = arr => { const t = arr.slice().sort((p, q) => p - q); return (t[2] + t[3]) / 2; };
+    const P = (u, w) => [u * c - w * s, u * s + w * c], u0 = lo(U), u1 = hi(U), w0 = lo(W), w1 = hi(W);
+    return [P(u0, w0), P(u1, w0), P(u1, w1), P(u0, w1)];
+  }
+  function inkShape(p) { // the clean shape a stroke comes close to (line, triangle, rectangle or other four-sided shape, circle, ellipse): { pts, cl }, or null
+    const P = []; for (let i = 0; i < p.length; i += 3) P.push([p[i], p[i + 1]]);
+    if (P.length < 3) return null;
+    const D = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]), segD = (q, a, b) => inkSeg(q, a[0], a[1], b[0], b[1]);
+    let len = 0; for (let i = 1; i < P.length; i++) len += D(P[i - 1], P[i]);
+    const xs = P.map(v => v[0]), ys = P.map(v => v[1]), diag = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    if (diag < 12) return null;
+    const s = P[0], e = P[P.length - 1], se = D(s, e);
+    // a line: hardly longer than the way from start to end, and nowhere far from it
+    if (se > diag * .9 && len < se * 1.15 && Math.max(...P.map(q => segD(q, s, e))) < Math.max(5, se * .06)) return { pts: [s, e], cl: false };
+    if (se > diag * .35) return null; // open and bent: it stays as drawn
+    const R = inkResample(P, 96), N = R.length;
+    // the ellipse that fits best (from the spread of the points), scaled so it runs through the drawing
+    const mx = R.reduce((a, v) => a + v[0], 0) / N, my = R.reduce((a, v) => a + v[1], 0) / N;
+    let sxx = 0, syy = 0, sxy = 0; R.forEach(([x, y]) => { sxx += (x - mx) ** 2; syy += (y - my) ** 2; sxy += (x - mx) * (y - my); }); sxx /= N; syy /= N; sxy /= N;
+    const th = Math.atan2(2 * sxy, sxx - syy) / 2, tr = (sxx + syy) / 2, df = Math.sqrt(((sxx - syy) / 2) ** 2 + sxy ** 2), ct = Math.cos(th), sn = Math.sin(th);
+    let a = Math.sqrt(2 * (tr + df)), b = Math.sqrt(2 * Math.max(tr - df, 1e-6));
+    const loc = ([x, y]) => [(x - mx) * ct + (y - my) * sn, -(x - mx) * sn + (y - my) * ct];
+    const kk = R.reduce((t, q) => { const [u, v] = loc(q); return t + Math.hypot(u / a, v / b); }, 0) / N; a *= kk; b *= kk;
+    if (b / a > .85) a = b = (a + b) / 2; // nearly round: a circle
+    const ellErr = R.reduce((t, q) => { const [u, v] = loc(q), rho = Math.hypot(u, v), r = Math.hypot(u / a, v / b); return t + (r ? rho * Math.abs(1 - 1 / r) : 0); }, 0) / N;
+    // the corners: split at the point farthest from the start and simplify both halves, then drop corners that are nearly straight or too close
+    const rdp = (pts, eps) => { if (pts.length < 3) return pts.slice(); let im = 0, dm = 0; for (let i = 1; i < pts.length - 1; i++) { const d = segD(pts[i], pts[0], pts[pts.length - 1]); if (d > dm) { dm = d; im = i; } } if (dm <= eps) return [pts[0], pts[pts.length - 1]]; return rdp(pts.slice(0, im + 1), eps).slice(0, -1).concat(rdp(pts.slice(im), eps)); };
+    let far = 0; R.forEach((q, i) => { if (D(q, R[0]) > D(R[far], R[0])) far = i; });
+    const V = rdp(R.slice(0, far + 1), diag * .06).slice(0, -1).concat(rdp(R.slice(far).concat([R[0]]), diag * .06).slice(0, -1));
+    for (let again = true; again && V.length > 2;) {
+      again = false;
+      for (let i = 0; i < V.length; i++) {
+        const a0 = V[(i + V.length - 1) % V.length], v = V[i], b0 = V[(i + 1) % V.length], x1 = v[0] - a0[0], y1 = v[1] - a0[1], x2 = b0[0] - v[0], y2 = b0[1] - v[1];
+        if (Math.abs(Math.atan2(x1 * y2 - y1 * x2, x1 * x2 + y1 * y2)) < .45 || D(v, b0) < diag * .12) { V.splice(i, 1); again = true; break; }
+      }
+    }
+    const k = V.length, polyErr = k >= 3 ? R.reduce((t, q) => t + Math.min(...V.map((v, i) => segD(q, v, V[(i + 1) % k]))), 0) / N : Infinity;
+    const okE = ellErr < diag * .05, okP = polyErr < diag * .05;
+    if ((k === 3 || k === 4) && okP && polyErr <= ellErr) return { pts: k === 4 ? inkRect(V) : V, cl: true };
+    if (okE) {
+      const n = Math.max(32, Math.min(160, Math.round(Math.PI * (a + b) / 4))), pts = [];
+      for (let i = 0; i < n; i++) { const t = i / n * 2 * Math.PI, u = a * Math.cos(t), v = b * Math.sin(t); pts.push([mx + u * ct - v * sn, my + u * sn + v * ct]); }
+      return { pts, cl: true };
+    }
+    return k >= 3 && k <= 6 && okP ? { pts: V, cl: true } : null;
+  }
+  const inkSvg = ink => (ink || []).length ? `<svg class="cv-ink" aria-hidden="true">${ink.map(inkPath).join("")}</svg>` : "";
+  function inkBox(ink) { // the area a drawing covers, or null
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    (ink || []).forEach(s => { const p = s.p || [], m = s.k === "m" ? (+p[2] || 16) / 2 : 0; for (let i = 0; i < p.length; i += 3) { const h = m || p[i + 2] / 2; x0 = Math.min(x0, p[i] - h); y0 = Math.min(y0, p[i + 1] - h); x1 = Math.max(x1, p[i] + h); y1 = Math.max(y1, p[i + 1] + h); } });
+    return x0 < Infinity ? [x0, y0, x1, y1] : null;
+  }
   function viewCanvasOverview() {
-    const count = (b, k) => b.items.filter(c => (c.kind || "card") === k).length;
-    const rows = D.canvases.map(b => `<div class="coll-row c5" data-a="go:work/canvas/${b.id}" data-drag="canvas:${b.id}" draggable="true">
+    const tags = b => (b.tags || []).length ? tagDots(b.tags) : `${ic("tag", 13)}Add tags`;
+    const rows = D.canvases.map(b => `<div class="coll-row cft" data-a="go:work/canvas/${b.id}" data-drag="canvas:${b.id}" draggable="true">
         <span class="coll-name">${ic("layout-dashboard", 16, "var(--text-secondary)")}<span>${esc(b.name)}</span>${b.starred ? ic("star", 12, "var(--hl)") : ""}</span>
-        <span class="mono">${count(b, "card")}</span><span class="mono">${count(b, "sticky")}</span>
+        <span>${folderChip("canvas", b)}</span>
+        <span><span class="chip tg-chip${(b.tags || []).length ? "" : " is-empty"}" data-a="canvas-tags:${b.id}">${tags(b)}</span></span>
         <span style="color:var(--text-secondary)">${b.updated === "now" ? "just now" : (b.updated || "–") + (b.updated ? " ago" : "")}</span>
         <button class="ib sm" data-a="canvas-menu:${b.id}" title="More">${ic("ellipsis", 14)}</button></div>`).join("");
     return header("Canvas", { lead: ic("shapes", 16, "var(--text-secondary)"), actions: `<button class="ib" data-a="palette" title="Search  ${MOD}+S">${ic("search")}</button>` }) +
       `<div class="scroll"><div class="coll">
         <div class="coll-head"><span class="coll-icon">${ic("shapes", 24)}</span><h1>Canvas</h1><span class="spacer"></span>
           <button class="btn primary" data-a="canvas-add">New canvas</button></div>
-        ${D.canvases.length ? `<div class="coll-table"><div class="coll-row c5 head"><span>Canvas name</span><span>Cards</span><span>Stickies</span><span>Last activity</span><span></span></div>${rows}</div>`
-          : emptyState("shapes", "No canvases yet", "A canvas is a free-form board for cards and stickies.", `<button class="btn primary" data-a="canvas-add">New canvas</button>`)}
+        ${D.canvases.length ? `<div class="coll-table"><div class="coll-row cft head"><span>Canvas name</span><span>Folder</span><span>Tags</span><span>Last activity</span><span></span></div>${rows}</div>`
+          : emptyState("shapes", "No canvases yet", "A canvas is a free-form board for cards, stickies and arrows.", `<button class="btn primary" data-a="canvas-add">New canvas</button>`)}
       </div></div>`;
   }
   function viewCanvas(id) {
     if (!id) return viewCanvasOverview();
     const board = D.canvases.find(b => b.id === id);
     if (!board) return header("Canvas") + emptyState("shapes", "Canvas not found", "It may have been deleted.", `<button class="btn" data-a="go:work/canvas">All canvases</button>`);
-    const items = board.items.map(c => `<div class="cv-item${c.kind === "sticky" ? " sticky" : ""}" data-cv="${c.id}" style="left:${c.x}px;top:${c.y}px;width:${c.w}px${c.kind === "sticky" ? `;background:${stkCol(c)[0]};border-color:${stkCol(c)[1]}` : ""}">
+    const items = board.items.map(c => `<div class="cv-item${c.kind === "sticky" ? " sticky" : ""}" data-cv="${c.id}" style="left:${c.x}px;top:${c.y}px;width:${c.w}px${c.kind === "sticky" ? `;background:${stkCol(c)[0]};border-color:${stkCol(c)[1]}` : ""}">${["t", "r", "b", "l"].map(p => `<span class="cv-port" data-port="${p}" title="Drag to draw an arrow"></span>`).join("")}
         <div class="cv-grip" title="Drag to move">${ic("grip-horizontal", 14)}<span class="spacer"></span><button class="ib sm" data-a="cv-del:${c.id}" title="Remove">${ic("x", 12)}</button></div>
         <div class="cv-text editable" contenteditable="true" data-edit="canvas:${c.id}" data-ph="Type something…">${esc(c.text)}</div></div>`).join("");
-    return header(`<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:work/canvas">Canvas</span> <span class="crumb-sep">›</span> ${esc(board.name)}`, { lead: ic("shapes", 16, "var(--text-secondary)"), mid: `<span class="mono" style="color:var(--text-tertiary);margin-left:6px">Double-click to add a card · drag the handle to move</span>`,
-      actions: `${folderChip("canvas", board)}<button class="ib" data-a="imenu:canvas|${board.id}" title="More">${ic("ellipsis")}</button><button class="btn sm" data-a="cv-add:sticky">${ic("sticky-note", 13)}Sticky</button><button class="btn sm primary" data-a="cv-add:card">${ic("square-plus", 13)}Card</button>` }) +
-      `<div class="scroll canvas-wrap"><div class="canvas" id="canvas">${items}</div></div>`;
+    const hint = cvDrawOn ? "Draw with a pen, the mouse or a finger · two fingers scroll · Esc when done" : "Double-click to add a card · drag a dot on its edge to draw an arrow", bg = CV_BGS.find(x => x[0] === (board.bg || "dots")) || CV_BGS[0];
+    return header(`<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:work/canvas">Canvas</span> <span class="crumb-sep">›</span> ${esc(board.name)}`, { lead: ic("shapes", 16, "var(--text-secondary)"), mid: `<span class="mono ph-hint" title="${hint}">${hint}</span>`,
+      actions: `${folderChip("canvas", board)}<button class="ib" data-a="cv-set" title="Canvas settings">${ic("settings")}</button><button class="btn sm${cvDrawOn ? " on" : ""}" data-a="cv-draw" title="Draw or write with a pen, the mouse or a finger">${ic("pen-line", 13)}<span class="bl">Draw</span></button><button class="btn sm" data-a="cv-add:sticky" title="Add a sticky">${ic("sticky-note", 13)}<span class="bl">Sticky</span></button><button class="btn sm primary" data-a="cv-add:card" title="Add a card">${ic("square-plus", 13)}<span class="bl">Card</span></button>` }) +
+      `<div class="cv-stage"><div class="scroll canvas-wrap"><div class="canvas${bg[0] !== "dots" ? " bg-" + bg[0] : ""}${cvDrawOn ? " drawing" + (cvPen.tool === "eraser" ? " erasing" : "") : ""}" id="canvas">${items}<svg class="cv-ink" aria-hidden="true">${(board.ink || []).map(inkPath).join("")}</svg>${cvDrawOn ? `<div class="cv-draw-layer"></div>` : ""}</div></div>${cvDrawOn ? cvToolsHtml() : ""}</div>`;
   }
   function viewWork(parts) {
     switch (parts[1]) {
@@ -982,27 +1951,312 @@
       default: return viewNotes();
     }
   }
-  /* ---------- Learn: flashcards, practice, AI tutor ---------- */
-  function viewFlashcards(deckId) {
-    const deck = deckId && D.decks.find(x => x.id === deckId);
-    if (!deck) { // deck overview
-      const rows = D.decks.map(k => `<div class="coll-row c5" data-a="study:${k.id}" data-drag="deck:${k.id}" draggable="true">
-          <span class="coll-name">${ic("gallery-vertical-end", 16, "var(--text-secondary)")}<span>${esc(k.name)}</span></span>
-          <span class="mono">${k.cards.length}</span><span class="mono">${k.cards.filter(x => !x.known).length}</span>
-          <span><button class="chip${!k.sr.on ? " is-empty" : k.sr.next < TODAY_ISO ? " sr-late" : ""}" data-a="deck-sr:${k.id}" title="Last studied ${k.last === "now" ? "just now" : esc(k.last) + " ago"}">${ic("repeat", 12)}${srLabel(k)}</button></span>
-          <button class="ib sm" data-a="study:${k.id}" title="Study">${ic("play", 13)}</button></div>`).join("");
-      return header("Flashcards", { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) +
-        `<div class="scroll"><div class="coll">
-          <div class="coll-head"><span class="coll-icon">${ic("gallery-vertical-end", 24)}</span><h1>Flashcards</h1><span class="spacer"></span>
-            <button class="btn" data-a="go:wiki/practice">${ic("dumbbell", 14)}Practice</button></div>
-          <p class="coll-desc">Flip a card, then mark whether you knew it.</p>
-          ${D.decks.length ? `<div class="coll-table"><div class="coll-row c5 head"><span>Deck</span><span>Cards</span><span>To learn</span><span>Next review</span><span></span></div>${rows}</div>`
-            : emptyState("gallery-vertical-end", "No decks yet", "Decks hold question and answer cards you study and practise.")}
-        </div></div>`;
+  /* ---------- Learn: flashcards, practice, AI tutor ----------
+     Flashcards is one list of every deck; its folder is just a property to filter by. A deck gets its cards two ways:
+     made right in the deck, or from learn notes (a note's Page settings › Learn note). A learn note keeps its cards in
+     deck.cards with note: id; they are read from the note again whenever it changes and go when Learn note is switched off */
+  const FC_SEP = /(^|[^=!<>])(={2,3})(?!=)/; // "==" or "===", not part of "====", "!==", "<==" …
+  // a line's own text (a list item without the list inside it); text in inline code is masked so "a == b" there is no card
+  function fcText(el) {
+    let t = "", m = "";
+    const walk = n => { for (const c of n.childNodes) {
+      if (c.nodeType === 3) { t += c.data; m += c.parentNode.closest("code") ? "\u0001".repeat(c.data.length) : c.data; }
+      else if (c.nodeType === 1 && !/^(UL|OL)$/.test(c.tagName) && !c.classList.contains("nb-w")) walk(c);
+    } };
+    walk(el); return { t, m };
+  }
+  function fcSplit(el) { // "front == back" → { q, a, list }; the back may be empty: the next block is the answer
+    const { t, m } = fcText(el), x = FC_SEP.exec(m); if (!x) return null;
+    const at = x.index + x[1].length, q = t.slice(0, at).trim();
+    return q ? { q, a: t.slice(at + x[2].length).trim(), list: x[2].length === 3 } : null;
+  }
+  // the cards of a page, in order: { q, a, list, qEl, aEl } — aEl is the block that answers "front ==" / "front ===" (or null)
+  function fcScan(root) {
+    const out = []; let pend = null;
+    const isText = b => /^(P|H2|H3|H4|BLOCKQUOTE)$/.test(b.tagName);
+    const blank = b => isText(b) && !b.textContent.trim();
+    const items = list => { // the cards in a list: "front == back" items, and "front ===" / "front ==" with a list one step in
+      for (const li of list.children) {
+        if (li.tagName !== "LI") continue;
+        const s = fcSplit(li), sub = [...li.children].find(c => /^(UL|OL)$/.test(c.tagName));
+        if (s && s.a) out.push(Object.assign(s, { qEl: li, aEl: null }));
+        else if (s && sub) { out.push(Object.assign(s, { qEl: li, aEl: sub })); continue; }
+        [...li.children].filter(c => /^(UL|OL)$/.test(c.tagName)).forEach(items);
+      }
+    };
+    const blocks = el => { for (const b of el.children) {
+      if (b.classList.contains("nb-callout")) { blocks(b); continue; }
+      if (blank(b) || (b.classList.contains("nb-w") && b.dataset.w === "comment")) continue;
+      if (b.tagName === "HR") { pend = null; continue; }
+      const s = isText(b) ? fcSplit(b) : null;
+      if (pend && !s) { out.push(Object.assign(pend.s, { qEl: pend.el, aEl: b })); pend = null; continue; } // this block is the answer
+      pend = null;
+      if (s) { if (s.a) out.push(Object.assign(s, { qEl: b, aEl: null })); else pend = { s, el: b }; }
+      else if (/^(UL|OL)$/.test(b.tagName)) items(b);
+    } };
+    blocks(root); return out;
+  }
+  const FC_OBJ = { image: "Image", video: "Video", audio: "Audio", file: "File", bookmark: "Link", embed: "Embed", code: "Code", math: "Formula", "note-link": "Note", "note-embed": "Note", "canvas-link": "Canvas", "canvas-embed": "Canvas" };
+  const fcObjLabel = d => String((d.w === "code" ? d.code : d.w === "math" ? d.tex : d.cap || d.name || d.title || (/^(bookmark|embed)$/.test(d.w) && d.src ? nbHost(d.src) : "")) || FC_OBJ[d.w] || "Attachment").trim();
+  const fcLiText = li => { // a point's text; a picture in it by its caption or kind: "Bus stop (Image)"
+    const own = [...li.childNodes].filter(x => !/^(UL|OL)$/.test(x.nodeName) && !(x.nodeType === 1 && x.dataset.w === "comment")), objs = own.filter(x => x.nodeType === 1 && x.classList.contains("nb-w")).map(x => fcObjLabel(x.dataset));
+    const t = own.filter(x => !(x.nodeType === 1 && x.classList.contains("nb-w"))).map(x => x.textContent).join("").trim();
+    return t && objs.length ? t + " (" + objs.join(", ") + ")" : t || objs.join(", ");
+  };
+  function fcCard(s) { // a scanned card as it is kept: q, a (plain text for practice and search), html for a back that is more than text
+    if (!s.aEl) {
+      if (!s.list) return { q: s.q, a: s.a };
+      const its = s.a.split(/[,;]/).map(x => x.trim()).filter(Boolean);
+      return { q: s.q, a: its.join(" · "), html: `<ul>${its.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` };
     }
+    const b = s.aEl;
+    if (b.classList.contains("nb-w")) { const d = b.dataset;
+      return { q: s.q, a: fcObjLabel(d), html: b.outerHTML, obj: d.w }; }
+    if (/^(UL|OL)$/.test(b.tagName)) { const w = b.querySelector('.nb-w:not([data-w="comment"])'); return Object.assign({ q: s.q, a: [...b.querySelectorAll("li")].map(fcLiText).filter(Boolean).join(" · "), html: b.outerHTML }, w ? { obj: w.dataset.w } : {}); }
+    return Object.assign({ q: s.q, a: b.textContent.trim() }, b.children.length ? { html: b.outerHTML } : {});
+  }
+  const fcParsed = new Map(); // a page's html → its cards, so a page is only read again when it changed
+  function fcParse(html) {
+    let cs = fcParsed.get(html); if (cs) return cs;
+    const t = document.createElement("template"); t.innerHTML = html;
+    cs = fcScan(t.content).map(fcCard);
+    if (fcParsed.size > 60) fcParsed.clear();
+    fcParsed.set(html, cs); return cs;
+  }
+  const fcDeckOf = n => n && n.learn ? D.decks.find(k => k.id === n.learn) || null : null; // null too while the deck is in the trash
+  // before each drawing and after a learn note is saved: the cards in the decks follow their notes; a deck made from a note
+  // moves with the note into another folder (and takes its new name, unless it was renamed)
+  function learnSync() {
+    let changed = false;
+    const feeds = new Map(D.notes.filter(n => n.learn).map(n => [n.id, n.learn]));
+    D.decks.forEach(k => { const keep = k.cards.filter(c => !c.note || feeds.get(c.note) === k.id); if (keep.length < k.cards.length) { k.cards = keep; changed = true; } });
+    D.notes.forEach(n => {
+      const k = fcDeckOf(n); if (!k) return;
+      const old = k.cards.filter(c => c.note === n.id), known = new Map(old.map(c => [c.q, c.known]));
+      const next = fcParse(nbHtmlOf(n)).map(c => Object.assign({}, c, { note: n.id }, known.get(c.q) !== undefined ? { known: known.get(c.q) } : {}));
+      if (JSON.stringify(old) !== JSON.stringify(next)) {
+        const at = k.cards.findIndex(c => c.note === n.id), rest = k.cards.filter(c => c.note !== n.id);
+        rest.splice(at < 0 ? rest.length : k.cards.slice(0, at).filter(c => c.note !== n.id).length, 0, ...next);
+        k.cards = rest; changed = true;
+      }
+      if (k.from === n.id) {
+        const f = n.folder || null, ti = (n.title || "").trim();
+        if ((k.fromFolder || null) !== f) { k.folder = f; k.fromFolder = f; changed = true; }
+        if (ti && k.fromTitle !== ti) { if (k.name === k.fromTitle) k.name = ti; k.fromTitle = ti; changed = true; }
+      }
+    });
+    if (changed) save();
+  }
+  // in the note: "Learn note · Deck · 4 cards" under the title, and the card lines marked while writing
+  const learnMeta = n => {
+    if (!n.learn || !modHere("learn")) return "";
+    const k = fcDeckOf(n); if (!k) return " · Learn note · its deck is in the trash";
+    const c = k.cards.filter(x => x.note === n.id).length;
+    return ` · Learn note · <a href="#" data-a="go:wiki/flashcards/${k.id}">${esc(k.name)}</a> · ${c} ${c === 1 ? "card" : "cards"}`;
+  };
+  const learnEd = ed => { const n = ed && D.notes.find(x => x.id === ed.dataset.nb); return n && n.learn && modHere("learn") ? n : null; };
+  // each card is one grey box: a card on one line ("card"), or its front ("q"), blank lines ("gap") and the block that
+  // answers it ("a", drawn indented); a list point holds its answer list inside it ("li")
+  function fcMark(ed) {
+    ed.querySelectorAll("[data-fc]").forEach(x => x.removeAttribute("data-fc"));
+    if (!learnEd(ed)) return;
+    fcScan(ed).forEach(s => {
+      if (s.qEl.tagName === "LI") { s.qEl.dataset.fc = "li"; return; }
+      if (!s.aEl) { s.qEl.dataset.fc = "card"; return; }
+      s.qEl.dataset.fc = "q"; s.aEl.dataset.fc = "a";
+      if (s.aEl.parentNode === s.qEl.parentNode) for (let b = s.qEl.nextElementSibling; b && b !== s.aEl; b = b.nextElementSibling) b.dataset.fc = "gap";
+    });
+  }
+  // the arrows: in a learn note "==" is drawn as → and "===" as ⇉ (span.fc-sep); the page keeps its "=" signs, nbSave unwraps them
+  const fcOwnNodes = el => { const out = [], walk = n => { for (const x of n.childNodes) { if (x.nodeType === 3) out.push(x); else if (x.nodeType === 1 && !/^(UL|OL)$/.test(x.tagName) && !x.classList.contains("nb-w")) walk(x); } }; walk(el); return out; };
+  function fcOffOf(el, node, off) { // a point in the page as an offset in the line's own text
+    const ns = fcOwnNodes(el); let acc = 0;
+    if (node.nodeType === 3) { for (const n of ns) { if (n === node) return acc + off; acc += n.data.length; } return null; }
+    const r = document.createRange(); r.setStart(node, off); r.collapse(true);
+    for (const n of ns) { if (r.comparePoint(n, 0) > 0) return acc; acc += n.data.length; }
+    return acc;
+  }
+  function fcPoint(el, i) { // an offset in the line's own text as a point; at an arrow's edge the point is outside it
+    const ns = fcOwnNodes(el);
+    for (let k = 0; k < ns.length; k++) {
+      const n = ns[k], sp = n.parentNode.closest(".fc-sep"), last = k === ns.length - 1;
+      if (i < n.data.length || (i === n.data.length && (!sp || last))) return sp && i === n.data.length ? { after: sp } : sp && i === 0 ? { before: sp } : { node: n, off: i };
+      i -= n.data.length;
+    }
+    const z = ns[ns.length - 1]; return z ? { node: z, off: z.data.length } : { node: el, off: 0 };
+  }
+  const fcCaretAt = p => { const r = document.createRange(); if (p.after) r.setStartAfter(p.after); else if (p.before) r.setStartBefore(p.before); else r.setStart(p.node, p.off); r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
+  function fcAutoList(ed, line) {
+    if (!line || !/^(P|H2|H3|H4|LI)$/.test(line.tagName)) return;
+    const sp = fcSplit(line), sel = getSelection(); if (!sp || !sp.list || sp.a || !sel.isCollapsed) return;
+    const at = fcOffOf(line, sel.anchorNode, sel.anchorOffset); if (at == null || at < fcText(line).t.replace(/s+$/, "").length) return;
+    const has = line.tagName === "LI" ? [...line.children].find(x => /^(UL|OL)$/.test(x.tagName)) : line.nextElementSibling && /^(UL|OL)$/.test(line.nextElementSibling.tagName) && line.nextElementSibling;
+    if (has && has.firstElementChild) { const li = has.firstElementChild; return fcCaretAt(fcPoint(li, fcText(li).t.length)); } // its list is there already
+    const ul = document.createElement("ul"), li = ul.appendChild(document.createElement("li")); li.appendChild(document.createElement("br"));
+    if (line.tagName === "LI") { if (line.parentNode.classList.contains("nb-tasks")) ul.className = "nb-tasks"; line.appendChild(ul); } else line.after(ul);
+    nbCaret(li, "start");
+  }
+  function fcArrows(ed, only) {
+    const on = !!learnEd(ed), s = getSelection(), at = s.rangeCount && s.isCollapsed ? nbLineOf(ed, s.anchorNode) : null;
+    (only ? [only] : [...ed.querySelectorAll("p,h2,h3,h4,blockquote,li")].filter(el => !el.closest(".nb-w"))).forEach(el => {
+      const spans = [...el.querySelectorAll("span.fc-sep")].filter(x => x.closest("li,p,h2,h3,h4,blockquote") === el);
+      const { t, m } = fcText(el), x = on ? FC_SEP.exec(m) : null, i = x ? x.index + x[1].length : -1;
+      const want = x && t.slice(0, i).trim() ? { i, n: x[2].length } : null;
+      if (!spans.length && !want) return;
+      const sp0 = spans[0];
+      if (want && spans.length === 1 && sp0.firstChild && sp0.textContent === "=".repeat(want.n) && sp0.classList.contains("fc-list") === (want.n === 3) && fcOffOf(el, sp0.firstChild, 0) === want.i) return; // right already
+      const cur = at === el ? fcOffOf(el, s.anchorNode, s.anchorOffset) : null;
+      spans.forEach(sp => sp.replaceWith(document.createTextNode(sp.textContent))); el.normalize();
+      if (want) {
+        const a = fcPoint(el, want.i), b = fcPoint(el, want.i + want.n), r = document.createRange(); r.setStart(a.node, a.off); r.setEnd(b.node, b.off);
+        const sp = document.createElement("span"); sp.className = "fc-sep" + (want.n === 3 ? " fc-list" : ""); sp.textContent = "=".repeat(want.n);
+        r.deleteContents(); r.insertNode(sp);
+      }
+      if (cur != null) fcCaretAt(fcPoint(el, cur));
+    });
+  }
+  function learnLive(ed) { // after a learn note is saved: decks, the line under the title and the marks, without drawing the page again
+    const n = learnEd(ed); if (!n) return;
+    learnSync(); fcMark(ed);
+    const m = document.querySelector(`[data-learn-meta="${n.id}"]`); if (m) m.innerHTML = learnMeta(n);
+  }
+  // Page settings › Learn note: on asks where the cards go (a new deck named after the page, in its folder, or one there is)
+  function learnPick(el, n) {
+    const title = (n.title || "").trim() || "Untitled deck", decks = D.decks.filter(k => !S.space || k.space === S.space);
+    openMenu(el, [{ head: "Save the cards in" },
+      { icon: "plus", label: "New deck  ·  " + title, run: () => learnOn(n, null) },
+      ...(decks.length ? ["-", { head: "An existing deck" }, ...decks.map(k => ({ icon: "gallery-vertical-end", label: k.name + (k.folder ? "  ·  " + folderName(k.folder) : ""), check: n.learn === k.id, run: () => learnOn(n, k) }))] : [])]);
+  }
+  function learnLink(n, k) {
+    if (!k) {
+      const title = (n.title || "").trim();
+      k = { id: uid("d"), name: title || "Untitled deck", last: "now", folder: n.folder || null, cards: [], sessions: [], sr: { on: false, every: 2, next: addIso(TODAY_ISO, 2) }, from: n.id, fromFolder: n.folder || null, fromTitle: title };
+      if (n.space) k.space = n.space;
+      D.decks.unshift(k);
+    }
+    n.learn = k.id; return k;
+  }
+  function learnOn(n, k) {
+    k = learnLink(n, k); render();
+    const c = k.cards.filter(x => x.note === n.id).length;
+    toast(`Learn note on · ${c} ${c === 1 ? "card" : "cards"} in ${k.name}`);
+  }
+  function learnOff(n) { const k = fcDeckOf(n); delete n.learn; render(); toast("Learn note off" + (k ? " · its cards left " + k.name : "")); }
+  function noteSettings(el, n) {
+    const k = fcDeckOf(n), learn = modHere("learn");
+    openMenu(el, [{ head: "Page settings" },
+      ...(learn ? [{ icon: "graduation-cap", label: "Learn note", toggle: !!n.learn, run: () => n.learn ? learnOff(n) : learnPick(el, n) },
+        ...(n.learn ? [{ icon: "arrow-left-right", label: "Deck  ·  " + (k ? k.name : "in the trash") + "…", run: () => learnPick(el, n) },
+          ...(k ? [{ icon: "arrow-up-right", label: "Open the deck", run: () => go("wiki/flashcards/" + k.id) }] : [])] : []), "-"] : []),
+      { icon: "star", color: n.starred ? "var(--hl)" : "", label: n.starred ? "Unstar" : "Star", run: () => A.star("note|" + n.id) }, "-",
+      { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => A["note-del"](n.id) }]);
+  }
+
+  // the list of decks: filter by folder (with its subfolders) and by where the cards come from; kept per browser
+  function deckFilter() {
+    const f = S.deckF = S.deckF || store.get("deckF", {}) || {};
+    if (!f.folder || (f.folder !== "none" && !folder(f.folder))) f.folder = "";
+    if (!["", "notes", "own"].includes(f.src)) f.src = "";
+    return f;
+  }
+  const deckFSet = () => { store.set("deckF", { folder: S.deckF.folder, src: S.deckF.src }); render(); };
+  const DECK_SRC = [["", "Any source", "layers"], ["notes", "From notes", "file-text"], ["own", "Made in Flashcards", "pencil"]];
+  const deckNotes = k => D.notes.filter(n => n.learn === k.id);
+  function deckSrc(k) { // where a deck's cards come from, as a short line
+    const ns = deckNotes(k), own = k.cards.filter(c => !c.note).length;
+    if (!ns.length) return own ? `${ic("pencil", 13)}<span>Made here</span>` : `<span class="dk-none">No cards yet</span>`;
+    return `${ic("file-text", 13)}<span>${ns.length === 1 ? esc(ns[0].title || "Untitled") : ns.length + " notes"}${own ? " + own cards" : ""}</span>`;
+  }
+  function viewDecks() {
+    const F = deckFilter(), filtered = !!(F.folder || F.src);
+    const inF = F.folder === "" ? () => true : F.folder === "none" ? k => !k.folder : (ids => k => ids.has(k.folder))(new Set(subtreeIds(F.folder)));
+    const srcOk = k => !F.src || (F.src === "notes") === deckNotes(k).length > 0;
+    const list = D.decks.filter(k => inF(k) && srcOk(k)).sort((a, b) => a.name.localeCompare(b.name));
+    const src = DECK_SRC.find(([k]) => k === F.src), fName = F.folder === "" ? "Folder" : F.folder === "none" ? "No folder" : esc(folderName(F.folder));
+    const bar = D.decks.length ? `<div class="td-bar dk-bar">
+      <button class="tlv-ly ibx-fsel${F.folder ? " on" : ""}" data-a="deck-f-folder" aria-haspopup="menu">${F.folder && F.folder !== "none" ? folderIcon(folder(F.folder), 12) : ic(F.folder ? "folder-x" : "folders", 12)}<span>${fName}</span>${ic("chevron-down", 12)}</button>
+      <button class="tlv-ly${F.src ? " on" : ""}" data-a="deck-f-src" aria-haspopup="menu">${ic(src[2], 12)}<span>${F.src ? src[1] : "Source"}</span>${ic("chevron-down", 12)}</button>
+      ${filtered ? `<button class="btn sm ghost" data-a="deck-f-reset">Clear</button><span class="td-count mono">${list.length} of ${D.decks.length}</span>` : ""}</div>` : "";
+    const rows = list.map(k => `<div class="coll-row c-deck" data-a="go:wiki/flashcards/${k.id}" data-drag="deck:${k.id}" draggable="true">
+        <span class="coll-name">${ic("gallery-vertical-end", 16, "var(--text-secondary)")}<span>${esc(k.name)}</span>${k.starred ? ic("star", 12, "var(--hl)") : ""}</span>
+        <span>${folderChip("deck", k)}</span>
+        <span class="dk-src">${deckSrc(k)}</span>
+        <span class="mono">${k.cards.length}</span>
+        <span><button class="chip${!k.sr.on ? " is-empty" : k.sr.next < TODAY_ISO ? " sr-late" : ""}" data-a="deck-sr:${k.id}" title="Last studied ${k.last === "now" ? "just now" : esc(k.last) + " ago"}">${ic("repeat", 12)}${srLabel(k)}</button></span>
+        <button class="ib sm" data-a="imenu:deck|${k.id}" title="More">${ic("ellipsis", 14)}</button></div>`).join("");
+    return header("Flashcards", { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) +
+      `<div class="scroll"><div class="coll">
+        <div class="coll-head"><span class="coll-icon">${ic("gallery-vertical-end", 24)}</span><h1>Flashcards</h1><span class="spacer"></span>
+          <button class="btn" data-a="go:wiki/practice">${ic("dumbbell", 14)}Practice</button><button class="btn primary" data-a="deck-new">${ic("plus", 14)}New deck</button></div>
+        ${bar}
+        ${list.length ? `<div class="coll-table"><div class="coll-row c-deck head"><span>Deck</span><span>Folder</span><span>Cards from</span><span>Cards</span><span>Next review</span><span></span></div>${rows}</div>`
+          : filtered ? emptyState("list-filter", "No decks match this filter", "Clear the filter to see all decks.", `<button class="btn" data-a="deck-f-reset">Clear filter</button>`)
+          : emptyState("gallery-vertical-end", "No decks yet", "Make a deck here and add cards to it, or switch on Learn note in a note's page settings.", `<button class="btn primary" data-a="deck-new">New deck</button>`)}
+      </div></div>`;
+  }
+  // one deck: its cards; cards made here are written and changed right in the list, cards from a note open the note
+  const FC_HOW = `<div class="dk-how"><div class="an-title">${ic("lightbulb", 14)}Two ways to add cards</div>
+    <ol><li><b>Right here:</b> New card, then a front and a back.</li>
+      <li><b>From a note:</b> in the note, open ${ic("settings-2", 13)} Page settings and switch on <b>Learn note</b>, then pick this deck. Every line <code>front == back</code> becomes a card. <code>front ===</code> takes the list below it as the back; <code>front ==</code> at the end of a line takes the next block — text, a list, an image, a file or code.</li></ol></div>`;
+  const fcBack = c => c.obj ? `${ic({ image: "image", code: "code", file: "paperclip", math: "sigma", video: "video", audio: "music" }[c.obj] || "box", 13)}<span>${esc(FC_OBJ[c.obj] || "Attachment")}${c.a && c.a !== FC_OBJ[c.obj] ? " · " + esc(c.a.split("\n")[0]) : ""}</span>` : `<span>${esc(c.a.split("\n")[0])}${c.a.includes("\n") ? " …" : ""}</span>`;
+  function viewDeck(k) {
+    const notes = deckNotes(k), own = k.cards.filter(c => !c.note).length;
+    const crumb = `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:wiki/flashcards">Flashcards</span> <span class="crumb-sep">›</span> ${esc(k.name)}`;
+    const form = c => `<div class="dk-form" data-dk-form="${k.id}|${c ? c.id : ""}">
+        <textarea class="input dk-f-q" rows="2" placeholder="Front — the question">${c ? esc(c.q) : ""}</textarea><textarea class="input dk-f-a" rows="3" placeholder="Back — the answer">${c ? esc(c.a) : ""}</textarea>
+        <div class="dk-form-acts"><span class="dk-hint">${kbd(["Enter"])} to the back · ${kbd([MOD, "Enter"])} save · ${kbd(["Esc"])} cancel</span><span class="spacer"></span>${c ? `<button class="btn danger-btn" data-a="dk-del:${k.id}|${c.id}">${ic("trash-2", 14)}Delete</button>` : ""}<button class="btn" data-a="dk-x">Cancel</button><button class="btn primary" data-a="dk-save">${c ? "Save" : "Add card"}</button></div></div>`;
+    const noteName = id => esc(((D.notes.find(n => n.id === id) || {}).title) || "Untitled");
+    const rows = k.cards.map((c, i) => !c.note && c.id && S.dkEdit === c.id ? form(c) : `<div class="coll-row c-card" data-a="${c.note ? "go:work/notes/" + c.note : "dk-edit:" + k.id + "|" + i}" title="${c.note ? "Open the note to change this card" : "Edit card"}">
+        <span class="dk-q">${esc(c.q)}</span><span class="dk-a">${fcBack(c)}</span>
+        <span class="dk-src">${c.note ? `${ic("file-text", 13)}<span>${noteName(c.note)}</span>` : `${ic("pencil", 13)}<span>Made here</span>`}</span>
+        <span class="dk-st${c.known ? " is-known" : ""}">${c.known ? "Known" : "To learn"}</span></div>`).join("");
+    const from = [notes.length ? "from " + notes.map(n => `<a href="#" data-a="go:work/notes/${n.id}">${esc(n.title || "Untitled")}</a>`).join(", ") : "", own ? `${own} made here` : ""].filter(Boolean).join(" · ");
+    return header(crumb, { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)"), actions: `${folderChip("deck", k)}<button class="ib" data-a="star:deck|${k.id}" title="${k.starred ? "Unstar" : "Star"}">${ic("star", 16, k.starred ? "var(--hl)" : "")}</button><button class="ib" data-a="imenu:deck|${k.id}" title="More">${ic("ellipsis")}</button>` }) +
+      `<div class="scroll"><div class="coll">
+        <div class="coll-head"><span class="coll-icon">${ic("gallery-vertical-end", 24)}</span><h1 class="editable" contenteditable="true" data-edit="deck-name:${k.id}" data-ph="Deck name">${esc(k.name)}</h1><span class="spacer"></span>
+          <button class="chip${!k.sr.on ? " is-empty" : k.sr.next < TODAY_ISO ? " sr-late" : ""}" data-a="deck-sr:${k.id}" title="Review schedule">${ic("repeat", 12)}${srLabel(k)}</button>
+          <button class="btn primary" data-a="study:${k.id}"${k.cards.length ? "" : " disabled"}>${ic("play", 14)}Study</button></div>
+        <p class="coll-desc">${k.cards.length} ${k.cards.length === 1 ? "card" : "cards"}${from ? " · " + from : ""}</p>
+        <div class="dk-cards-h"><span class="an-title">Cards</span><span class="spacer"></span><button class="btn sm" data-a="dk-new:${k.id}">${ic("plus", 13)}New card</button></div>
+        ${S.dkEdit === "new:" + k.id ? form(null) : ""}
+        ${k.cards.length ? `<div class="coll-table"><div class="coll-row c-card head"><span>Front</span><span>Back</span><span>From</span><span></span></div>${rows}</div>` : FC_HOW}
+      </div></div>`;
+  }
+  function dkFocus() { setTimeout(() => { const t = document.querySelector("[data-dk-form] .dk-f-q"); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }); }
+  // the back of a card while studying: text, or what the note had there (a list, an image, code …)
+  const fcBackHtml = c => c.html ? `<span class="fc-text fc-rich">${nbStatic(c.html)}</span>` : `<span class="fc-text">${esc(c.a)}</span>`;
+  let fcBin = null, fcBinFor = null; // the bin shown on the card under the pointer, and that card's blocks
+  function fcCardEls(el) { // the blocks of the card el belongs to: its front, blank lines and its answer, or one line
+    if (el.dataset.fc === "card" || el.dataset.fc === "li") return [el];
+    let q = el; while (q && q.dataset.fc !== "q") q = q.previousElementSibling; if (!q) return [el];
+    const out = [q]; for (let b = q.nextElementSibling; b && (b.dataset.fc === "gap" || b.dataset.fc === "a"); b = b.nextElementSibling) { out.push(b); if (b.dataset.fc === "a") break; }
+    return out;
+  }
+  const fcBinHide = () => { if (fcBin) fcBin.hidden = true; fcBinFor = null; };
+  document.addEventListener("mouseover", e => {
+    const t = e.target; if (!t.closest || t.closest(".fc-bin")) return;
+    const el = t.closest(".doc .nb [data-fc]"); if (!el) return fcBinHide();
+    const els = fcCardEls(el), r = els[0].getBoundingClientRect();
+    if (!fcBin) { fcBin = document.createElement("button"); fcBin.className = "ib sm fc-bin"; fcBin.title = "Delete card"; fcBin.dataset.a = "fc-bin"; fcBin.innerHTML = ic("trash-2", 13); document.body.appendChild(fcBin); }
+    fcBinFor = els; fcBin.style.top = (r.top + 5) + "px"; fcBin.style.left = (r.right - 29) + "px"; fcBin.hidden = false;
+  });
+  document.addEventListener("scroll", fcBinHide, true);
+  function fcDelete(els) { // the card leaves the page; the toast can bring it back
+    const ed = els[0].closest(".nb[data-nb]"); if (!ed) return;
+    nbSave(ed); const snap = JSON.stringify({ notes: D.notes, decks: D.decks });
+    els.forEach(x => { const list = x.tagName === "LI" ? x.parentNode : null; x.remove(); if (list && !list.querySelector("li")) list.remove(); });
+    if (!ed.firstElementChild) ed.appendChild(nbP());
+    fcMark(ed); nbPh(ed); nbSave(ed); undoToast("Card deleted", snap);
+  }
+  function fcAfterRender() { fcBinHide(); root.querySelectorAll(".fc-rich img[data-b]").forEach(im => nbBlobUrl(im.dataset.b).then(u => { if (u) im.src = u; })); }
+  function viewFlashcards(deckId, sub) {
+    if (!deckId) return viewDecks();
+    const deck = D.decks.find(x => x.id === deckId);
+    if (!deck) return header("Flashcards", { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) + emptyState("gallery-vertical-end", "Deck not found", "It may have been moved to the trash.", `<button class="btn" data-a="go:wiki/flashcards">All decks</button>`);
+    if (sub !== "study" || !deck.cards.length) return viewDeck(deck);
     if (S.study.deck !== deck.id) S.study = { deck: deck.id, i: 0, flipped: false, good: 0, started: Date.now() }; // opened from a folder or the sidebar
     const st = S.study, card = deck.cards[st.i], done = st.i >= deck.cards.length;
-    const crumb = `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:wiki/flashcards">Flashcards</span> <span class="crumb-sep">›</span> ${esc(deck.name)}`;
+    const crumb = `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:wiki/flashcards">Flashcards</span> <span class="crumb-sep">›</span> <span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:wiki/flashcards/${deck.id}">${esc(deck.name)}</span> <span class="crumb-sep">›</span> Study`;
     const bar = `<div class="study-bar"><span style="width:${Math.min(st.i, deck.cards.length) / deck.cards.length * 100}%"></span></div>`;
     if (done) return header(crumb, { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) + bar +
       `<div class="empty">${ic("trophy", 44)}<h3>Deck finished</h3><p>You knew ${st.good} of ${deck.cards.length} cards. Cards you missed stay in “To learn”.</p>
@@ -1012,7 +2266,7 @@
       `<div class="scroll"><div class="study">
         <button class="flashcard${st.flipped ? " flipped" : ""}" data-a="flip" title="Flip  Space"><span class="fc-inner">
           <span class="fc-face fc-front"><span class="label-mono">Question</span><span class="fc-text">${esc(card.q)}</span><span class="fc-hint">Click or press Space to flip</span></span>
-          <span class="fc-face fc-back"><span class="label-mono">Answer</span><span class="fc-text">${esc(card.a)}</span></span></span></button>
+          <span class="fc-face fc-back"><span class="label-mono">Answer</span>${fcBackHtml(card)}</span></span></button>
         <div class="study-acts${st.flipped ? "" : " hidden"}"><button class="btn" data-a="rate:again">${ic("repeat", 14)}Again ${kbd(["1"])}</button><button class="btn primary" data-a="rate:good">${ic("check", 14)}Knew it ${kbd(["2"])}</button></div>
       </div></div>`;
   }
@@ -1027,7 +2281,7 @@
   }
   // practice: multiple choice built from every deck; wrong options are answers from other cards
   function practiceQuestions() {
-    const all = D.decks.flatMap(k => k.cards.map(x => Object.assign({ deck: k.name }, x)));
+    const all = D.decks.flatMap(k => k.cards.filter(x => !x.obj).map(x => Object.assign({ deck: k.name }, x)));
     return all.map(x => {
       const wrong = all.filter(y => y.a !== x.a).sort(() => Math.random() - .5).slice(0, 3).map(y => y.a);
       return { q: x.q, a: x.a, deck: x.deck, options: wrong.concat(x.a).sort(() => Math.random() - .5) };
@@ -1055,17 +2309,18 @@
     const b = S.dump, deck = D.decks.find(k => k.id === b.deck) || D.decks[0];
     const crumb = `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:wiki/practice">Practice</span> <span class="crumb-sep">›</span> Brain dump`;
     if (!deck) return header(crumb, { lead: ic("brain", 16, "var(--text-secondary)") }) + emptyState("brain", "No decks yet", "A brain dump checks your recall against a deck. Create a deck first.", `<button class="btn" data-a="go:wiki/flashcards">Flashcards</button>`);
+    const facts = deck.cards.filter(x => !x.obj); // a back that is an image or a file is not recalled in words
     const picker = D.decks.map(k => `<button class="${k.id === deck.id ? "on" : ""}" data-a="dump-deck:${k.id}">${esc(k.name)}</button>`).join("");
     let result = "";
     if (b.result) {
-      const hits = deck.cards.filter(x => recalled(b.result, x.a)).length;
-      result = `<div class="card dump-result"><div class="an-title">You recalled ${hits} of ${deck.cards.length}</div>
-        ${deck.cards.map(x => { const ok = recalled(b.result, x.a); return `<div class="lg-row">${ic(ok ? "circle-check" : "circle-dashed", 15, ok ? "var(--success)" : "var(--text-tertiary)")}<span class="lg-t">${esc(x.q)}</span><span style="color:${ok ? "var(--text-primary)" : "var(--text-tertiary)"}">${esc(x.a)}</span></div>`; }).join("")}
+      const hits = facts.filter(x => recalled(b.result, x.a)).length;
+      result = `<div class="card dump-result"><div class="an-title">You recalled ${hits} of ${facts.length}</div>
+        ${facts.map(x => { const ok = recalled(b.result, x.a); return `<div class="lg-row">${ic(ok ? "circle-check" : "circle-dashed", 15, ok ? "var(--success)" : "var(--text-tertiary)")}<span class="lg-t">${esc(x.q)}</span><span style="color:${ok ? "var(--text-primary)" : "var(--text-tertiary)"}">${esc(x.a)}</span></div>`; }).join("")}
         <div style="display:flex;gap:8px;margin-top:12px"><button class="btn" data-a="dump-reset">${ic("rotate-ccw", 14)}Try again</button><button class="btn" data-a="study:${deck.id}">${ic("gallery-vertical-end", 14)}Study this deck</button></div></div>`;
     }
     return header(crumb, { lead: ic("brain", 16, "var(--text-secondary)") }) + `<div class="scroll"><div class="study">
       <div class="seg dump-decks">${picker}</div>
-      <div class="pr-q"><span class="label-mono">${esc(deck.name)} · ${deck.cards.length} facts</span><h2>Write down everything you remember about ${esc(deck.name)}.</h2></div>
+      <div class="pr-q"><span class="label-mono">${esc(deck.name)} · ${facts.length} facts</span><h2>Write down everything you remember about ${esc(deck.name)}.</h2></div>
       <textarea id="dump-text" class="dump-text" placeholder="Facts, numbers, names — one per line or as a paragraph…"${b.result ? " disabled" : ""}>${esc(b.text)}</textarea>
       ${b.result ? result : `<div style="display:flex;align-items:center;gap:10px"><span class="mono" style="color:var(--text-tertiary)">${b.text.trim() ? b.text.trim().split(/\s+/).length : 0} words</span><span style="flex:1"></span><button class="btn primary" data-a="dump-check">${ic("check", 14)}Check my recall</button></div>`}
     </div></div>`;
@@ -1173,13 +2428,14 @@
   }
   function tutorAsk(text) { if (!text.trim()) return; if (S.route !== "wiki/tutor/chat") go("wiki/tutor/chat"); D.tutorLog.push({ me: true, text }, { me: false, text: tutorAnswer(text) }); render(); setTimeout(() => { const p = document.getElementById("tutor-prompt"); p && p.focus(); }); }
   function viewWiki(parts) {
-    if (parts[1] === "flashcards") return viewFlashcards(parts[2]);
+    if (parts[1] === "flashcards") return viewFlashcards(parts[2], parts[3]);
     if (parts[1] === "practice") return parts[2] === "test" ? viewPractice() : parts[2] === "braindump" ? viewBrainDump() : viewPracticeHome();
     if (parts[1] === "tutor") return parts[2] === "chat" ? viewTutor() : parts[2] === "summary" ? viewSummary() : viewTutorHome();
     if (parts[1] === "progress") return viewProgress();
     return viewFlashcards();
   }
   function viewAI(parts) {
+    if (parts[1] === "home") return header("AI", { lead: ic("sparkles", 16, "var(--text-secondary)") }) + `<div class="ai-home"></div>`; // empty for now
     const chat = D.chats.find(c => c.id === parts[1]);
     const log = chat ? chat.log : [];
     const sug = ["Summarise this week", "What is overdue?", "Draft release notes", "What is open per folder?"];
@@ -1441,11 +2697,15 @@
     tipEl.style.top = (r.top - h - 8 < 8 ? r.bottom + 8 : r.top - h - 8) + "px";
   });
   /* ---------- time tracking: a timer, entries by day, a week grid and reports, all on D.timeLog ---------- */
-  const POMO_MIN = 25, TM_IDLE = 10 * 6e4, TM_SHORT = 5; // a Pomodoro block; how long away counts as idle; seconds too short to keep (a click by mistake)
+  const POMO_MIN = 25, TM_IDLE = 10 * 6e4, TM_SHORT = 1; // a Pomodoro block; how long away counts as idle; under a second is a double click, not a session
   const tmElapsed = () => Date.now() - D.timer.start;
   const tmPomo = () => Math.max(1, Math.min(600, +D.timer.pomoMin || POMO_MIN)); // the countdown's length in minutes (25 unless chosen)
   const tmClock = () => fmtClock(D.timer.pomo ? Math.max(0, tmPomo() * 6e4 - tmElapsed()) : tmElapsed());
   // "Read chapter 3 #bio" → the note and its tags
+  // #tags in what you type show as marked: a layer under the see-through input draws the text, tags in a pill
+  const tagMarks = text => String(text || "").split(/(#[\p{L}\p{N}_-]+)/u).map((p, i) => i % 2 ? `<span class="tg">${esc(p)}</span>` : esc(p)).join("") + '<span class="tg-pad"></span>';
+  const tagField = (input, text, cls) => `<span class="tg-field${cls ? " " + cls : ""}"><span class="tg-mir" aria-hidden="true">${tagMarks(text)}</span>${input}</span>`;
+  const tagSync = inp => { const m = inp.previousElementSibling; if (!m || !m.classList.contains("tg-mir")) return; if (m.dataset.v !== inp.value) { m.innerHTML = tagMarks(inp.value); m.dataset.v = inp.value; } m.scrollLeft = inp.scrollLeft; };
   const tmSplit = text => ({ tags: [...new Set((text.match(/#[\p{L}\p{N}_-]+/gu) || []).map(t => t.slice(1)))], note: text.replace(/#[\p{L}\p{N}_-]+/gu, "").replace(/\s+/g, " ").trim() });
   const tmText = e => [e.note || "", ...(e.tags || []).map(t => "#" + t)].join(" ").trim();
   const tmAllTags = () => [...new Set(D.timeLog.flatMap(e => e.tags || []))].sort();
@@ -1453,22 +2713,27 @@
   // the title an entry gets from its ToDo or deck (a note, when there is one, comes before it)
   const tmOwnTitle = e => (e.todo && (todo(e.todo) || {}).text) || (e.deck && (D.decks.find(k => k.id === e.deck) || {}).name) || "";
   const tmDay = () => iso(new Date(D.timer.start)); // the day the running timer counts for
+  // the main session of a chain: a continued session hangs under the one it continues, always the first of the chain (one level deep)
+  const tmRoot = id => { const e = D.timeLog.find(x => x.id === id); if (!e) return null; const p = e.parent && D.timeLog.find(x => x.id === e.parent); return p ? p.id : e.id; };
   function tmStop() {
     const T = D.timer; if (!T.running) return;
     const at = new Date(T.start), secs = Math.round(tmElapsed() / 1000), { note, tags } = tmSplit(T.note), t = todo(T.todo);
     const reset = () => { Object.assign(T, { running: false, start: 0, note: "", folder: null, todo: null, deck: null, entry: null }); delete T.away; };
-    if (secs < TM_SHORT) { reset(); render(); return toast(`Under ${TM_SHORT} seconds · nothing saved`); }
+    if (secs < TM_SHORT) { reset(); render(); return toast("Under a second · nothing saved"); }
     const add = (T.pomo ? Math.min(tmPomo() * 60, secs) : secs) / 60; // to the second
-    // always a session of its own, from when the timer started (a continued one takes over the details, the old one stays as it was)
+    // always a session of its own, from when the timer started (a continued one takes over the details, the old one stays as it was,
+    // and the new one is saved as a sub-session of the main session)
+    const snap = JSON.stringify({ timeLog: D.timeLog }); // a session started by mistake can be undone from the toast
     const e = { id: uid("tm"), date: iso(at), start: at.getHours() * 60 + at.getMinutes(), min: Math.round(add * 60) / 60, folder: T.folder || (t && t.folder) || null };
+    const main = T.entry && tmRoot(T.entry); if (main) e.parent = main;
     D.timeLog.push(e);
     const own = (t && t.text) || (T.deck && (D.decks.find(k => k.id === T.deck) || {}).name) || ""; // a title that only repeats the ToDo or deck is not kept as a note
     if (note && note !== own) e.note = note; else delete e.note;
-    if (tags.length) e.tags = tags; else delete e.tags;
+    tagsSet(e, [...new Set(tags.map(tagEnsure).filter(Boolean))]);
     if (t) e.todo = t.id; else delete e.todo;
     if (T.deck) e.deck = T.deck; else delete e.deck;
     reset();
-    render(); toast(`${tmDur(e.min)} tracked · ${tmWhat(e)}`);
+    render(); undoToast(`${tmDur(e.min)} tracked · ${tmWhat(e)}`, snap);
   }
   // Play on a session: the timer takes over all of it and records a new session; Play on the running one stops it
   function tmContinue(id) {
@@ -1487,18 +2752,37 @@
   }
   document.addEventListener("visibilitychange", () => { if (!D.timer.running) return; if (document.hidden) { D.timer.away = Date.now(); store.set("data", D); } else tmAwayCheck(); });
   // one session: a slim line with its start, what it was, the folder and tags, and how long; play and "…" on hover
-  function tmEntryRow(e, noT) {
+  // a session's title; since: the main session from another day this one continues (a small note with its day)
+  const tmSince = m => m ? `<span class="tw-since" title="Continues a session from ${fmtShort(m.date)}">${ic("history", 11)}${fmtShort(m.date)}</span>` : "";
+  const tmLiveStart = () => { const d = new Date(D.timer.start); return d.getHours() * 60 + d.getMinutes(); };
+  function tmEntryRow(e, noT, since) {
     const f = folder(logFolder(e)), tags = (e.tags || []).map(t => "#" + esc(t)).join(" "), on = D.timer.running && D.timer.entry === e.id;
-    return `<div class="tw-row${on ? " is-on" : ""}" data-a="tm-open:${e.id}">${noT ? "" : `<span class="tw-t">${e.start != null ? fmtT(e.start) : ""}</span>`}<span class="tw-w">${esc(tmWhat(e))}</span>
+    return `<div class="tw-row${on ? " is-on" : ""}" data-a="tm-open:${e.id}">${noT ? "" : `<span class="tw-t">${e.start != null ? fmtT(e.start) : ""}</span>`}<span class="tw-w"><span class="tw-tt">${esc(tmWhat(e))}</span>${tmSince(since)}</span>
       <span class="tw-m">${f ? folderIcon(f, 12) + `<span>${esc(f.name)}</span>` : ""}${tags ? `<span class="tw-tags">${tags}</span>` : ""}</span>
       <span class="tw-tools"><button class="ib sm tw-play${on ? " on" : ""}" data-a="tm-cont:${e.id}" title="${on ? "Stop" : "Continue tracking"}" aria-label="${on ? "Stop" : "Continue tracking"}">${ic(on ? "square" : "play", 12)}</button><button class="ib sm" data-a="tm-menu:${e.id}" title="More">${ic("ellipsis", 13)}</button></span>
       <span class="tw-dur">${tmDur(e.min)}</span></div>`;
   }
+  // a main session with its continuations on one day: a header with the title, how many sessions and their total,
+  // then each session as a slim line (from – to, its own note only when it differs, its time); the running one last
+  function tmGroupRow(m, segs, live, since, noT) {
+    const f = folder(logFolder(m)), tags = (m.tags || []).map(t => "#" + esc(t)).join(" "), on = D.timer.running && !!D.timer.entry && tmRoot(D.timer.entry) === m.id;
+    const starts = segs.map(e => e.start).filter(s => s != null).concat(live ? [tmLiveStart()] : []), n = segs.length + (live ? 1 : 0);
+    return `<div class="tw-row tw-gh${on ? " is-run" : ""}" data-a="tm-open:${m.id}">${noT ? "" : `<span class="tw-t">${starts.length ? fmtT(Math.min(...starts)) : ""}</span>`}<span class="tw-w"><span class="tw-tt">${esc(tmWhat(m))}</span><span class="tw-n" title="${n} sessions">${n}</span>${tmSince(since)}</span>
+      <span class="tw-m">${f ? folderIcon(f, 12) + `<span>${esc(f.name)}</span>` : ""}${tags ? `<span class="tw-tags">${tags}</span>` : ""}</span>
+      <span class="tw-tools"><button class="ib sm tw-play${on ? " on" : ""}" data-a="${on ? "timer" : "tm-cont:" + m.id}" title="${on ? "Stop" : "Continue tracking"}" aria-label="${on ? "Stop" : "Continue tracking"}">${ic(on ? "square" : "play", 12)}</button><button class="ib sm" data-a="tm-menu:${m.id}" title="More">${ic("ellipsis", 13)}</button></span>
+      <span class="tw-dur">${tmDur(tmSum(segs))}</span></div>`;
+  }
+  function tmSegRow(e, title, noT) {
+    const own = tmWhat(e) !== title ? `<span class="tw-sn">${esc(tmWhat(e))}</span>` : "", span = e.start != null ? fmtT(e.start) + " – " + fmtT(Math.round(e.start + e.min) % 1440) : "No time";
+    return `<div class="tw-row tw-seg" data-a="tm-open:${e.id}">${noT ? "" : '<span class="tw-t"></span>'}<span class="tw-w"><span class="tw-span">${span}</span>${own}</span><span class="tw-m"></span>
+      <span class="tw-tools"><button class="ib sm" data-a="tm-menu:${e.id}" title="More">${ic("ellipsis", 13)}</button></span><span class="tw-dur">${tmDur(e.min)}</span></div>`;
+  }
+  const tmLiveSeg = noT => `<div class="tw-row tw-seg is-on is-live">${noT ? "" : '<span class="tw-t"></span>'}<span class="tw-w"><span class="tw-span">${fmtT(tmLiveStart())} – now</span></span><span class="tw-m"></span><span class="tw-tools"></span><span class="tw-dur" data-tm-up>${fmtClock(tmElapsed())}</span></div>`;
   // the running timer as a session line on its day, when it is not growing a session of that day
-  function tmLiveRow(noT) {
+  function tmLiveRow(noT, since) {
     const T = D.timer, t = todo(T.todo), src = T.entry && D.timeLog.find(x => x.id === T.entry), f = folder(T.folder || (t && t.folder)), { note, tags } = tmSplit(T.note);
-    const what = note || (t && t.text) || (T.deck && (D.decks.find(k => k.id === T.deck) || {}).name) || (src ? tmWhat(src) : "") || "Tracked time", d = new Date(T.start);
-    return `<div class="tw-row is-on is-live">${noT ? "" : `<span class="tw-t">${fmtT(d.getHours() * 60 + d.getMinutes())}</span>`}<span class="tw-w">${esc(what)}</span>
+    const what = note || (t && t.text) || (T.deck && (D.decks.find(k => k.id === T.deck) || {}).name) || (src ? tmWhat(src) : "") || "Tracked time";
+    return `<div class="tw-row is-on is-live">${noT ? "" : `<span class="tw-t">${fmtT(tmLiveStart())}</span>`}<span class="tw-w"><span class="tw-tt">${esc(what)}</span>${tmSince(since)}</span>
       <span class="tw-m">${f ? folderIcon(f, 12) + `<span>${esc(f.name)}</span>` : ""}${tags.length ? `<span class="tw-tags">${tags.map(x => "#" + esc(x)).join(" ")}</span>` : ""}</span>
       <span class="tw-tools"><button class="ib sm tw-play on" data-a="timer" title="Stop" aria-label="Stop">${ic("square", 12)}</button></span><span class="tw-dur" data-tm-up>${fmtClock(tmElapsed())}</span></div>`;
   }
@@ -1517,8 +2801,22 @@
       return `<button class="tw-d${d === TODAY_ISO ? " today" : ""}${per[i] ? "" : " zero"}" data-a="tm-day:${d}"${fut ? " disabled" : ""} title="${per[i] ? fmtShort(d) + ": " + tmDur(per[i]) : fut ? fmtShort(d) : "Add time on " + fmtShort(d)}">
         <span class="tw-dn">${WEEKDAYS[i]}<em>${fromIso(d).getDate()}</em></span><span class="tw-dv">${per[i] ? tmShort(per[i]) : fut ? "" : "–"}</span><span class="tw-dl"><i style="width:${per[i] / max * 100}%"></i></span></button>`; }).join("")}</div>`;
     const label = (d, i) => d === TODAY_ISO ? `<b>Today</b><span>${WEEKDAYS[i]}, ${fmtShort(d)}</span>` : d === addIso(TODAY_ISO, -1) ? `<b>Yesterday</b><span>${WEEKDAYS[i]}, ${fmtShort(d)}</span>` : `<b>${WEEKDAYS[i]}</b><span>${fmtShort(d)}</span>`;
+    const liveMain = D.timer.running && D.timer.entry ? tmRoot(D.timer.entry) : null;
     const groups = dates.map((d, i) => [d, i]).reverse().filter(([d, i]) => per[i] || d === ghost).map(([d, i]) => { const es = list.filter(e => e.date === d).sort((a, b) => (b.start ?? -1) - (a.start ?? -1));
-      return `<section class="tw-day" id="tw-${d}"><div class="tw-dh">${label(d, i)}<span class="spacer"></span><button class="ib sm tw-add" data-a="tm-add:${d}" title="Add time on ${fmtShort(d)}">${ic("plus", 13)}</button><span class="tw-dur">${tmDur(per[i])}</span></div>${d === ghost ? tmLiveRow(noT) : ""}${es.map(e => tmEntryRow(e, noT)).join("")}</section>`; }).join("");
+      // a chain per main session (the main session when it is of this day, its continuations of this day, the running one);
+      // one session alone is a plain line, more are a group; chains newest first
+      const chains = new Map(), chain = m => chains.get(m.id) || (chains.set(m.id, { m, ref: m.date !== d, subs: [], live: false }), chains.get(m.id));
+      es.forEach(e => { const m = e.parent && D.timeLog.find(x => x.id === e.parent); if (m) chain(m).subs.push(e); else chain(e); });
+      const lm = d === ghost && liveMain && D.timeLog.find(x => x.id === liveMain); if (lm) chain(lm).live = true;
+      const lt = tmLiveStart();
+      const key = c => c.ref ? Math.min(...c.subs.map(e => e.start ?? 0), c.live ? lt : 1440) : c.m.start ?? -1;
+      const rows = [...chains.values()].sort((a, b) => key(b) - key(a)).map(c => {
+        const segs = (c.ref ? [] : [c.m]).concat(c.subs.sort((a, b) => (a.start ?? 0) - (b.start ?? 0))), since = c.ref ? c.m : null;
+        if (segs.length + (c.live ? 1 : 0) < 2) return segs.length ? tmEntryRow(segs[0], noT, since) : tmLiveRow(noT, since);
+        return `<div class="tw-grp">${tmGroupRow(c.m, segs, c.live, since, noT)}${segs.map(e => tmSegRow(e, tmWhat(c.m), noT)).join("")}${c.live ? tmLiveSeg(noT) : ""}</div>`;
+      }).join("");
+      const liveIn = !!lm;
+      return `<section class="tw-day" id="tw-${d}"><div class="tw-dh">${label(d, i)}<span class="spacer"></span><button class="ib sm tw-add" data-a="tm-add:${d}" title="Add time on ${fmtShort(d)}">${ic("plus", 13)}</button><span class="tw-dur">${tmDur(per[i])}</span></div>${d === ghost && !liveIn ? tmLiveRow(noT) : ""}${rows}</section>`; }).join("");
     return `<div class="tw${noT ? " no-t" : ""}">${head}${days}${groups || `<div class="tw-empty">${ic("timer", 16, "var(--text-tertiary)")}<span>Nothing tracked ${S.tmWeek ? "in this week" : "this week yet"}.</span><button class="btn sm" data-a="tm-add:">Add time</button></div>`}</div>`;
   }
   const TM_RANGES = [["week", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["30", "Last 30 days"]];
@@ -1557,7 +2855,7 @@
   }
   function viewTime() {
     const T = D.timer, f = folder(T.folder), td = todo(T.todo), tab = S.tmTab === "reports" ? "reports" : "sessions";
-    const bar = `<div class="ibx-card tm-bar${T.running ? " on" : ""}"><input id="tm-q" class="tm-q" placeholder="${T.running && T.entry && !T.note ? esc(tmWhat(D.timeLog.find(x => x.id === T.entry) || {})) : "What are you working on? Add #tags"}" value="${esc(T.note)}" autocomplete="off" aria-label="What are you working on?">
+    const bar = `<div class="ibx-card tm-bar${T.running ? " on" : ""}">${tagField(`<input id="tm-q" class="tm-q" placeholder="${T.running && T.entry && !T.note ? esc(tmWhat(D.timeLog.find(x => x.id === T.entry) || {})) : "What are you working on? Add #tags"}" value="${esc(T.note)}" autocomplete="off" aria-label="What are you working on?">`, T.note, "tm-qf")}
       <span class="chip${f ? "" : " is-empty"}" data-a="tm-t-folder" title="Folder">${f ? folderIcon(f, 13) : ic("folder-plus", 13)}${f ? esc(f.name) : "Folder"}</span>
       <span class="chip tm-td${td ? "" : " is-empty"}" data-a="tm-t-todo" title="ToDo">${ic("circle", 13)}<span>${td ? esc(td.text) : "ToDo"}</span></span>
       <span class="chip${T.pomo ? "" : " is-empty"}" data-a="tm-pomo" title="${T.pomo ? `Counts down ${tmDur(tmPomo())}, then saves itself` : "Count down instead of up"}" aria-haspopup="menu">${ic("hourglass", 13)}${tmDur(tmPomo())}</span>
@@ -1599,10 +2897,10 @@
     const b = id && board(id), lead = ic("square-kanban", 16, "var(--text-secondary)");
     if (id && !b) return header("Boards", { lead }) + emptyState("square-kanban", "Board not found", "It may have been deleted, or it belongs to another space.", `<button class="btn" data-a="go:plan/boards">All boards</button>`);
     if (!b) {
-      const tile = x => { const n = x.cards.filter(cardLive).length;
-        return `<button class="bd-tile" data-a="go:plan/boards/${x.id}" data-bmenu="${x.id}"><span class="bd-tile-h">${ic("square-kanban", 16, "var(--text-secondary)")}<b>${esc(x.name || "Untitled board")}</b></span>
+      const tile = x => { const n = x.cards.filter(cardLive).length, f = x.folder && folder(x.folder);
+        return `<button class="bd-tile" data-a="go:plan/boards/${x.id}" data-bmenu="${x.id}" data-drag="board:${x.id}" draggable="true"><span class="bd-tile-h">${ic("square-kanban", 16, "var(--text-secondary)")}<b>${esc(x.name || "Untitled board")}</b></span>
           <span class="bd-tile-cols">${x.cols.map(c => `<span>${esc(c.name)}<i>${x.cards.filter(k => k.col === c.id && cardLive(k)).length}</i></span>`).join("")}</span>
-          <span class="ibx-s">${n} ${n === 1 ? "card" : "cards"}</span></button>`; };
+          <span class="ibx-s bd-tile-s">${n} ${n === 1 ? "card" : "cards"}${f ? `<span class="bd-tile-f">${folderIcon(f, 12)}${esc(f.name)}</span>` : ""}</span></button>`; };
       return header("Boards", { lead, actions: `<button class="btn sm primary" data-a="board-add">${ic("plus", 13)}New board</button>` }) + `<div class="scroll"><div class="coll">
         <div class="coll-head"><span class="coll-icon">${ic("square-kanban", 24)}</span><h1>Boards</h1></div>
         ${D.boards.length ? `<div class="bd-tiles">${D.boards.map(tile).join("")}</div>` : emptyState("square-kanban", "No boards yet", "Make one for your goals, a project, a reading list – anything you want to keep track of.", `<button class="btn primary" data-a="board-add">New board</button>`)}
@@ -1615,12 +2913,17 @@
         <div class="bd-cards">${cards.map(k => boardCard(b, k)).join("")}</div>
         <button class="bd-add" data-a="bcard-add:${b.id}|${c.id}">${ic("plus", 14)}Add a card</button></section>`; };
     return header(`<span class="ph-crumb" data-a="go:plan/boards">Boards</span> <span class="crumb-sep">›</span> <span class="bd-name editable" contenteditable="true" data-edit="board-name:${b.id}" data-ph="Board name" spellcheck="false">${esc(b.name)}</span>`, { lead,
-      actions: `<button class="btn sm" data-a="bcol-add:${b.id}">${ic("plus", 13)}Column</button><button class="ib" data-a="board-menu:${b.id}" title="More">${ic("ellipsis")}</button>` }) +
+      actions: `${boardFolderBtn(b)}<button class="btn sm" data-a="bcol-add:${b.id}">${ic("plus", 13)}Column</button><button class="ib" data-a="board-menu:${b.id}" title="More">${ic("ellipsis")}</button>` }) +
       `<div class="scroll bd-scroll"><div class="bd">${b.cols.map(col).join("")}<button class="bd-newcol" data-a="bcol-add:${b.id}">${ic("plus", 14)}Add column</button></div></div>`;
   }
+  // the folder a board sits in; what is made on the board starts there (what is added from elsewhere keeps its own)
+  const boardFolder = b => b && b.folder && folder(b.folder) ? b.folder : null;
+  const boardFolderBtn = b => { const f = folder(boardFolder(b));
+    return `<button class="btn sm bd-fold${f ? "" : " is-none"}" data-a="board-folder:${b.id}" title="Folder · what you make on this board starts in it">${f ? folderIcon(f, 13) + `<span>${esc(f.name)}</span>` : ic("folder", 13) + "<span>No folder</span>"}${ic("chevron-down", 12)}</button>`; };
+  const boardFolderPick = (el, b) => folderPicker(el, b.folder || null, fid => moveItem("board", b.id, fid));
   // "+" on a column: something new right on the board, a text card, or what already exists in this space
   function boardAddMenu(el, b, cid) {
-    const at = { b: b.id, c: cid }, mk = t => () => openCreate({ t, board: at, folder: null });
+    const bf = boardFolder(b), at = { b: b.id, c: cid }, mk = t => () => openCreate({ t, board: at, folder: bf, fromBoard: bf });
     openMenu(el, [{ head: "New on this board" },
       { icon: "circle", label: "ToDo", run: mk("todo") }, { icon: "goal", label: "Goal", run: mk("goal") }, { icon: "calendar", label: "Event", run: mk("event") },
       ...(modOn(b.space, "learn") ? [{ icon: "gallery-vertical-end", label: "Deck", run: mk("deck") }] : []),
@@ -1666,6 +2969,7 @@
     openMenu(el, [
       { icon: "pencil", label: "Rename", run: () => { if (S.route !== "plan/boards/" + bid) go("plan/boards/" + bid); focusEdit(`[data-edit="board-name:${bid}"]`); } },
       { icon: "columns-3", label: "Add column", run: () => A["bcol-add"](bid) },
+      { icon: "folder-input", label: "Move to folder…", run: () => boardFolderPick(el, b) },
       "-",
       { icon: "trash-2", color: "var(--danger)", label: "Delete board…", run: () => confirmDelete("Delete board?", `“${b.name}” and its columns will be removed. Goals, ToDos and everything else on it stay where they are; text cards are deleted. This can’t be undone.`, () => {
         D.boards.splice(D.boards.indexOf(b), 1); S.route.startsWith("plan/boards/" + bid) ? go("plan/boards") : render(); toast("Board deleted"); }, "Delete board") },
@@ -1806,7 +3110,7 @@
     const q = F.q.trim().toLowerCase();
     const inFolder = F.folder === "" ? () => true : F.folder === "none" ? t => !t.folder : (ids => t => ids.has(t.folder))(new Set(subtreeIds(F.folder)));
     const dueOk = t => { if (!F.due) return true; if (F.due === "none") return !t.due; if (!t.due) return false; const dd = dayDiff(t.due); return F.due === "over" ? !t.done && dd < 0 : F.due === "today" ? dd === 0 : F.due === "week" ? dd >= 0 && dd <= 7 : dd > 7; };
-    return t => (!F.prio.length || F.prio.includes(t.prio || 0)) && inFolder(t) && dueOk(t) && (!q || t.text.toLowerCase().includes(q));
+    return t => (!F.prio.length || F.prio.includes(t.prio || 0)) && inFolder(t) && dueOk(t) && (!q || (t.text + " " + (t.tags || []).map(n => "#" + n).join(" ")).toLowerCase().includes(q));
   }
   function viewTodos() {
     const F = todoFilter(), match = todoMatch(F), filtered = !!(F.prio.length || F.folder || F.due || F.q.trim());
@@ -1819,7 +3123,7 @@
       <button class="tlv-ly td-due${F.due ? " on" : ""}" data-a="td-due" aria-haspopup="menu">${ic(due[2], 12)}<span>${F.due ? due[1] : "Due"}</span>${ic("chevron-down", 12)}</button>
       ${filtered ? `<button class="btn sm ghost" data-a="td-reset">Clear</button>` : ""}
     </div>`;
-    const row = t => { const pr = prio(t.prio); return `<div class="todo${t.done ? " done" : ""}${selRow(t.id)}" data-a="todo-edit:${t.id}" data-drag="todo:${t.id}" draggable="true"><button class="todo-ck" data-a="todo:${t.id}" role="checkbox" aria-checked="${!!t.done}" title="${t.done ? "Mark as open" : "Mark as done"}">${t.done ? ic("check", 12) : ""}</button><span class="todo-t" data-tt="${t.id}">${esc(t.text)}</span>${pr.id ? `<span class="todo-pr" title="${pr.name}">${ic(pr.icon, 13, pr.color)}</span>` : ""}${t.due ? `<span class="mono" style="color:${!t.done && dayDiff(t.due) < 0 ? "var(--danger)" : "var(--text-tertiary)"}">${t.due}</span>` : ""}<button class="ib sm todo-x" data-a="imenu:todo|${t.id}" title="More">${ic("ellipsis", 13)}</button></div>`; };
+    const row = t => { const pr = prio(t.prio); return `<div class="todo${t.done ? " done" : ""}${selRow(t.id)}" data-a="todo-edit:${t.id}" data-drag="todo:${t.id}" draggable="true"><button class="todo-ck" data-a="todo:${t.id}" role="checkbox" aria-checked="${!!t.done}" title="${t.done ? "Mark as open" : "Mark as done"}">${t.done ? ic("check", 12) : ""}</button><span class="todo-t" data-tt="${t.id}">${esc(t.text)}</span>${(t.tags || []).length ? `<span class="todo-tags">${tagDots(t.tags)}</span>` : ""}${pr.id ? `<span class="todo-pr" title="${pr.name}">${ic(pr.icon, 13, pr.color)}</span>` : ""}${t.due ? `<span class="mono" style="color:${!t.done && dayDiff(t.due) < 0 ? "var(--danger)" : "var(--text-tertiary)"}">${t.due}</span>` : ""}<button class="ib sm todo-x" data-a="imenu:todo|${t.id}" title="More">${ic("ellipsis", 13)}</button></div>`; };
     const search = `<label class="cal-search td-search">${ic("search", 14)}<input id="td-q" placeholder="Filter ToDos" value="${esc(F.q)}" autocomplete="off">${F.q ? `<button class="ib sm" data-a="td-q-clear" title="Clear search">${ic("x", 13)}</button>` : ""}</label>`;
     return header("ToDos", { lead: ic("list-checks", 16, "var(--text-secondary)"), mid: filtered ? `<span class="td-count mono">${open.length} of ${allOpen.length} open</span>` : "", actions: `${search}<button class="btn sm primary" data-a="newtodo">${ic("plus", 13)}New ToDo</button>` }) +
       `<div class="scroll"><div class="todos">${bar}
@@ -1869,6 +3173,7 @@
     else if (page === "billing") body = `<h1>Billing and plans</h1><p class="desc">You are on the ${D.workspace.plan.toLowerCase()} — 14 days left.</p><div class="box">${row("Business", "Unlimited projects, SSO, audit log.", `<span class="badge">Current</span>`)}${row("Seats", Object.keys(D.people).length + " of 10 used", `<button class="btn sm">Manage</button>`)}</div>`;
     else if (page === "space") { const sp = spaceById(parts[2]); body = sp ? spaceSettings(sp) : emptyState("layers", "Space not found", "It may have been deleted."); }
     else if (page === "sidebar") body = navSettings();
+    else if (page === "tags") body = tagSettings();
     else body = emptyState("settings", page[0].toUpperCase() + page.slice(1), "Nothing to configure here yet.");
     return header("Settings", { lead: ic("settings", 16, "var(--text-secondary)") }) + `<div class="scroll"><div class="set">${body}</div></div>`;
   }
@@ -2385,6 +3690,7 @@
         ${field("calendar", `<div class="ce-row"><button class="chip" data-a="ce-cal"><i class="cal-dot" style="--c:${calCol(c)}"></i>${esc(c.name || "Calendar")}${ic("chevron-down", 12)}</button>
           <div class="ce-colors"><button class="fd-color${!d.color ? " on" : ""}" data-a="ce-color:none" title="Calendar colour" style="background:${calCol(c)}"></button><span class="ce-csep"></span>${Object.keys(CAL_COLORS).map(k => `<button class="fd-color${d.color === k ? " on" : ""}" data-a="ce-color:${k}" title="${CAL_COLOR_NAMES[k]}" style="background:${CAL_COLORS[k]}"></button>`).join("")}</div></div>`)}
         ${field("folder", folderField(d.folder, "ce-folder"))}
+        ${field("tag", tagChip("ce-tags", d.tags || []))}
         ${field("briefcase", `<div class="ce-row">${seg("ce-busy", d.busy || "busy", [["busy", "Busy"], ["free", "Free"]])}<select class="input ce-sel" id="ce-vis">${[["default", "Default visibility"], ["public", "Public"], ["private", "Private"]].map(([k, l]) => `<option value="${k}"${(d.vis || "default") === k ? " selected" : ""}>${l}</option>`).join("")}</select></div>`)}
         ${field("align-left", `<textarea id="ce-desc" class="ce-desc" placeholder="Add description">${esc(d.desc || "")}</textarea>`)}
       </div>
@@ -2433,7 +3739,8 @@
       taskSnap = calSnap(); d.title = (d.title || "").trim() || "Untitled ToDo";
       const t = { id: uid("t"), text: d.title, due: fmtDay(fromIso(d.date)), prio: 0, folder: d.folder || null };
       if (!d.endDate && d.end > d.start) t.dur = d.end - d.start;
-      D.todos.unshift(t); delete d.type; delete d.folder; d.todo = t.id; // the folder sits on the ToDo only
+      if ((d.tags || []).length) t.tags = d.tags.slice();
+      D.todos.unshift(t); delete d.type; delete d.folder; delete d.tags; d.todo = t.id; // the folder and tags sit on the ToDo only
       if (t.folder) revealFolder(t.folder);
     }
     if (d.allDay) { delete d.start; delete d.end; if (d.endDate === d.date) delete d.endDate; }
@@ -2800,7 +4107,7 @@
     "cal-import": () => calImport(),
     "cal-export": () => calExport(),
     "cal-gd": () => { const v = layer.querySelector("#gd-date").value; closeLayer(); if (v) { S.cal.scroll = true; calGoto(v); } },
-    "cal-create": (v, el) => openMenu(el, [{ icon: "calendar-plus", label: "Event", kbd: ["C"], run: () => openCreate({ t: "event", date: S.cal.date, folder: S.cal.folder || null }) }, { icon: "headphones", label: "Focus time", run: () => openNew("focus") }, { icon: "circle", label: "Task (ToDo)", run: () => openNew("task") }]),
+    "cal-create": (v, el) => openMenu(el, [{ icon: "calendar-plus", label: "Event", kbd: [MOD, "C"], run: () => openCreate({ t: "event", date: S.cal.date, folder: S.cal.folder || null }) }, { icon: "headphones", label: "Focus time", run: () => openNew("focus") }, { icon: "circle", label: "Task (ToDo)", run: () => openNew("task") }]),
     "cal-vis": (v) => { const c = calOf(v); c.hidden = !c.hidden; render(); },
     "cal-tasks": () => { CP().tasksHidden = !CP().tasksHidden; render(); },
     "cal-fvis": v => { const h = CP().hideFolders, i = h.indexOf(v); if (i < 0) h.push(v); else h.splice(i, 1); render(); },
@@ -2857,6 +4164,7 @@
     "ce-color": (v) => { syncEd(); if (v === "none") delete S.cal.ed.d.color; else S.cal.ed.d.color = v; redrawEd(); },
     "ce-busy": (v) => { syncEd(); S.cal.ed.d.busy = v; redrawEd(); },
     "ce-folder": (v, el) => { syncEd(); folderPicker(el, S.cal.ed.d.folder || null, fid => { S.cal.ed.d.folder = fid; redrawEd(); }); },
+    "ce-tags": (v, el) => { syncEd(); tagPicker(el, S.cal.ed.d.tags || [], tags => { tagsSet(S.cal.ed.d, tags); redrawEd(); }); },
   };
 
   // goals moved onto boards: every space with goals gets a board "Goals" with Now, Next and Later, each goal in its old column
@@ -2873,14 +4181,15 @@
 
   /* ---------- render ---------- */
   function render() {
-    spaceSync(); syncDone();
+    nbFlush(); // the note being written is saved before the page is drawn again
+    spaceSync(); syncDone(); learnSync();
     document.documentElement.setAttribute("data-theme", S.theme);
     if (!D.boards) { initBoards(); spaceSync(); }
     const rm = routeMod(S.route); if (rm && S.space && !modOn(S.space, rm)) S.route = "pin/inbox";
     // Start is a page of its own over the full width: no rail, no sidebar; settings and every page in a space have both
     const parts = S.route.split("/"), start = !S.space && parts[0] !== "settings", prod = parts[0] === "settings" ? "settings" : start ? "start" : areaNow();
     const view = { start: viewStart, pin: viewPinned, folder: p => viewFolder(p[1]), plan: viewPlan, work: viewWork, wiki: viewWiki, files: viewFiles, ai: viewAI, settings: viewSettings }[parts[0]] || viewWork;
-    const scrollEl = root.querySelector(".content .scroll"), keep = scrollEl ? scrollEl.scrollTop : 0, sameRoute = root.dataset.route === S.route;
+    const scrollEl = root.querySelector(".content .scroll"), keep = scrollEl ? scrollEl.scrollTop : 0, keepL = scrollEl ? scrollEl.scrollLeft : 0, sameRoute = root.dataset.route === S.route;
     const oldSb = root.querySelector(".sidebar"), sbKeep = oldSb && oldSb.dataset.prod === prod ? oldSb.scrollTop : 0;
     const folds = {}; root.querySelectorAll("[data-fold]").forEach(el => folds[el.dataset.fold] = el.classList.contains("open") || el.classList.contains("closed"));
     root.innerHTML = scoped(() => `<div class="app${start ? " no-rail" : ""}${S.asst.open ? " with-asst" : ""}">${topbar(start)}${start ? "" : rail(prod)}<div class="frame">${start ? "" : `<aside class="sidebar${S.collapsed ? " collapsed" + (sbPeek ? " peek is-held" : "") : ""}" data-prod="${prod}">${prod === "settings" ? sidebarSettings() : sidebarArea(prod)}</aside>${S.collapsed ? "" : `<div class="sb-resize" title="Drag to resize · double-click for the default width" aria-hidden="true"></div>`}`}<main class="content">${view(parts)}</main>${panelHtml()}</div>${S.asst.open ? assistant() : ""}</div>`);
@@ -2892,8 +4201,8 @@
       el.classList.remove("no-anim"); el.classList.toggle(cls, now); // …and animate to the new one
     });
     if (sbKeep) root.querySelector(".sidebar").scrollTop = sbKeep;
-    if (sameRoute) { const s = root.querySelector(".content .scroll"); if (s) s.scrollTop = keep; }
-    calAfterRender(); tlAfterRender(); ibxAfterRender();
+    if (sameRoute) { const s = root.querySelector(".content .scroll"); if (s) { s.scrollTop = keep; s.scrollLeft = keepL; } }
+    calAfterRender(); tlAfterRender(); ibxAfterRender(); nbAfterRender(); cvAfterRender(); fcAfterRender();
     const stk = !sameRoute && root.querySelector(".sticky-card.sel"); if (stk) stk.scrollIntoView({ block: "nearest" });
     const log = document.getElementById("chatlog"); if (log) log.scrollTop = log.scrollHeight;
     const alog = document.getElementById("asstlog"); if (alog) alog.scrollTop = alog.scrollHeight;
@@ -2985,11 +4294,47 @@
     menuItems = items;
     menuEl = document.createElement("div");
     menuEl.className = "menu";
-    menuEl.innerHTML = items.map((it, n) => it === "-" ? '<div class="msep"></div>' : it.head ? `<div class="mh label-mono">${esc(it.head)}</div>` : `<div class="mi" data-mi="${n}">${it.lead || (it.icon ? ic(it.icon, 15, it.color) : "")}<span>${esc(it.label)}</span>${it.check ? `<span class="ck">${ic("check", 14)}</span>` : it.kbd ? `<span style="margin-left:auto;display:flex;gap:3px">${kbd(it.kbd)}</span>` : ""}</div>`).join("");
+    menuEl.innerHTML = items.map((it, n) => it === "-" ? '<div class="msep"></div>' : it.head ? `<div class="mh label-mono">${esc(it.head)}</div>` : `<div class="mi" data-mi="${n}">${it.lead || (it.icon ? ic(it.icon, 15, it.color) : "")}<span>${esc(it.label)}</span>${it.toggle != null ? `<span class="switch sm${it.toggle ? " on" : ""}" role="switch" aria-checked="${!!it.toggle}"></span>` : it.check ? `<span class="ck">${ic("check", 14)}</span>` : it.kbd ? `<span style="margin-left:auto;display:flex;gap:3px">${kbd(it.kbd)}</span>` : ""}</div>`).join("");
     document.body.appendChild(menuEl);
     const r = anchor.getBoundingClientRect(), mw = menuEl.offsetWidth, mh = menuEl.offsetHeight;
     menuEl.style.left = Math.max(8, Math.min(r.left, innerWidth - mw - 8)) + "px";
     menuEl.style.top = (r.bottom + 4 + mh > innerHeight ? Math.max(8, r.top - mh - 4) : r.bottom + 4) + "px";
+  }
+  // tags for one element: find or create (Enter), tick on and off; the list stays open until a click outside or Esc
+  function tagPicker(anchor, cur, onChange) {
+    closeMenu();
+    let sel = (cur || []).slice(), q = "", act = 0; // act: the line Enter picks (the first match; arrows move it)
+    const m = menuEl = document.createElement("div"); menuItems = [];
+    m.className = "menu tg-pick";
+    m.innerHTML = `<label class="tg-pick-q">${ic("search", 13)}<input placeholder="Find or create a tag" autocomplete="off" spellcheck="false" aria-label="Find or create a tag"></label><div class="tg-pick-l"></div><div class="msep"></div><div class="mi" data-tg-manage="1">${ic("settings-2", 15)}<span>Manage tags…</span></div>`;
+    const inp = m.querySelector("input"), list = m.querySelector(".tg-pick-l");
+    const draw = () => {
+      const k = tagKey(q).toLowerCase(), hits = D.tags.filter(t => !k || t.name.toLowerCase().includes(k)), exact = k && D.tags.some(t => t.name.toLowerCase() === k);
+      list.innerHTML = hits.map(t => `<div class="mi" data-tg="${esc(t.name)}"><span class="tg-ld"><span class="dot" style="background:${t.color}"></span></span><span>${esc(t.name)}</span>${sel.includes(t.name) ? `<span class="ck">${ic("check", 14)}</span>` : ""}</div>`).join("")
+        + (k && !exact ? `<div class="mi" data-tg-new="1">${ic("plus", 15)}<span>Create “${esc(tagKey(q))}”</span></div>` : "")
+        + (!D.tags.length && !k ? `<div class="tg-pick-e">No tags yet. Type a name to make one.</div>` : "");
+      mark();
+    };
+    const opts = () => [...list.querySelectorAll(".mi")];
+    const mark = () => { const o = opts(); act = Math.max(0, Math.min(act, o.length - 1)); o.forEach((x, i) => x.classList.toggle("on", i === act)); if (o[act]) o[act].scrollIntoView({ block: "nearest" }); };
+    const clear = () => { q = ""; inp.value = ""; act = 0; };
+    const toggle = n => { sel = sel.includes(n) ? sel.filter(x => x !== n) : sel.concat(n); onChange(sel.slice()); draw(); inp.focus(); };
+    const pick = () => { const k = tagKey(q); if (!k) return; const n = tagEnsure(k); clear(); sel.includes(n) ? (draw(), inp.focus()) : toggle(n); };
+    m.addEventListener("click", e => { e.stopPropagation(); const r = e.target.closest("[data-tg],[data-tg-new],[data-tg-manage]"); if (!r) return;
+      if (r.dataset.tgManage) { closeMenu(); closeLayer(); go("settings/tags"); return; }
+      if (r.dataset.tgNew) pick(); else toggle(r.dataset.tg); });
+    inp.addEventListener("input", () => { q = inp.value; act = 0; draw(); });
+    inp.addEventListener("keydown", e => {
+      const o = opts();
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && o.length) { e.preventDefault(); act = (act + (e.key === "ArrowDown" ? 1 : -1) + o.length) % o.length; mark(); }
+      if (e.key !== "Enter") return; e.preventDefault(); e.stopPropagation();
+      const x = o[act]; if (!x) return pick(); if (x.dataset.tgNew) return pick(); clear(); toggle(x.dataset.tg);
+    });
+    draw(); document.body.appendChild(m);
+    const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+    m.style.left = Math.max(8, Math.min(r.left, innerWidth - mw - 8)) + "px";
+    m.style.top = (r.bottom + 4 + mh > innerHeight ? Math.max(8, r.top - mh - 4) : r.bottom + 4) + "px";
+    inp.focus();
   }
   let menuClosedAt = 0;
   function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; menuClosedAt = Date.now(); } document.querySelectorAll(".asst-mode.on").forEach(b => b.classList.remove("on")); }
@@ -3020,12 +4365,13 @@
   // what "New" makes by default on this page
   const ctxType = () => { const r = S.route; return r.startsWith("work/notes") ? "note" : r.startsWith("work/stickies") ? "sticky" : r.startsWith("work/canvas") ? "canvas" : r === "pin/calendar" ? "event" : r.startsWith("wiki/flashcards") ? "deck" : r.startsWith("files") ? "file" : "todo"; };
   function openCreate(preset = {}) {
-    const fid = "folder" in preset ? preset.folder || null : ctxFolder(), hour = Math.min(1380, Math.ceil((nowMin() + 1) / 60) * 60);
-    S.draft = Object.assign({ t: ctxType(), name: "", space: S.space || lastSpaceId(), due: null, dur: null, prio: 0, more: false, date: TODAY_ISO, start: minToInput(hour), evdur: CP().duration, body: "", color: "amber", conf: "idea", target: "", cards: "" }, preset, { folder: fid });
+    const onBoard = S.route.match(/^plan\/boards\/([^/]+)/), bd = onBoard && board(onBoard[1]), bdf = !("board" in preset) && boardFolder(bd);
+    const fid = "folder" in preset ? preset.folder || null : bdf || ctxFolder(), hour = Math.min(1380, Math.ceil((nowMin() + 1) / 60) * 60);
+    S.draft = Object.assign({ t: ctxType(), name: "", tags: [], space: S.space || lastSpaceId(), due: null, dur: null, prio: 0, more: false, date: TODAY_ISO, start: minToInput(hour), evdur: CP().duration, body: "", color: "amber", conf: "idea", target: "", cards: "" }, preset, { folder: fid });
     if (fid && folder(fid)) S.draft.space = folder(fid).space || S.draft.space;
+    if (bdf && fid === bdf) S.draft.fromBoard = bdf;
     const need = TYPE_MOD[S.draft.t]; // a type whose module is off here: on Start the first space that has it, else a ToDo
-    const onBoard = S.route.match(/^plan\/boards\/([^/]+)/), bd = onBoard && board(onBoard[1]); // "New" on a board page puts it on that board
-    if (!("board" in preset) && bd && bd.cols.length) S.draft.board = { b: bd.id, c: bd.cols[0].id };
+    if (!("board" in preset) && bd && bd.cols.length) S.draft.board = { b: bd.id, c: bd.cols[0].id }; // "New" on a board page puts it on that board
     if (need && !modOn(S.draft.space, need)) { const alt = !S.space && !fid && D.spaces.find(sp => sp.mods.includes(need)); if (alt) S.draft.space = alt.id; else S.draft.t = "todo"; }
     openLayer(createHtml(), focusCreate);
   }
@@ -3039,13 +4385,14 @@
     const d = S.draft, pr = prio(d.prio);
     const chip = (act, icon, text, set, color) => `<span class="chip${set ? "" : " is-empty"}" data-a="${act}">${ic(icon, 13, color)}${text}</span>`;
     const at = modOn(d.space, "boards") && draftBoard(d), bchip = at || d.t === "goal" && modOn(d.space, "boards") ? chip("nd-board", "square-kanban", esc(boardLabel(at)), !!at) : "";
-    if (d.t === "todo") return `<div class="nd-chips">${bchip}${chip("d-due", "calendar", d.due || "Due date", d.due)}${chip("d-dur", "timer", d.dur ? fmtDur(d.dur) : "Duration", d.dur)}${chip("d-prio", pr.icon, pr.id ? pr.name : "Priority", pr.id, pr.color)}</div>`;
+    if (d.t === "todo") return `<div class="nd-chips">${bchip}${chip("d-due", "calendar", d.due || "Due date", d.due)}${chip("d-dur", "timer", d.dur ? fmtDur(d.dur) : "Duration", d.dur)}${chip("d-prio", pr.icon, pr.id ? pr.name : "Priority", pr.id, pr.color)}${tagChip("d-tags", d.tags)}</div>`;
     if (d.t === "event") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<div class="nd-chips"><input class="input nd-in" id="nd-date" type="date" value="${d.date}" aria-label="Day"><input class="input nd-in" id="nd-start" type="time" step="300" value="${d.start}" aria-label="Start time">${chip("nd-evdur", "timer", fmtDur(d.evdur), true)}</div><p class="nd-note">Leave the time empty for an all-day event.</p>`;
-    if (d.t === "note") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<textarea id="nd-body" class="fd-desc nd-text" rows="4" placeholder="Write something… (optional)">${esc(d.body)}</textarea>`;
-    if (d.t === "goal") { const st = goalSt(d); return `<div class="nd-chips">${bchip}${chip("nd-conf", st[2], st[1], d.conf !== "idea", GOAL_C[d.conf])}<label class="nd-lbl nd-sep" for="nd-target">${ic("target", 13)}Target</label><input class="input nd-in" id="nd-target" type="date" value="${d.target}" title="Target date (optional)"></div>`; }
+    if (d.t === "note") { const lk = d.learn && d.learnDeck && D.decks.find(k => k.id === d.learnDeck), chips = bchip + (modOn(d.space, "learn") ? `<span class="chip nd-tg" data-a="nd-learn" role="switch" aria-checked="${!!d.learn}" title="Make the note a learn note: its == and === lines become flashcards">${ic("graduation-cap", 13)}Learn note<span class="switch sm${d.learn ? " on" : ""}"></span></span>` + (d.learn ? chip("nd-learn-deck", "gallery-vertical-end", lk ? esc(lk.name) : "New deck", true) : "") : "");
+      return `${chips ? `<div class="nd-chips">${chips}</div>` : ""}<textarea id="nd-body" class="fd-desc nd-text" rows="4" placeholder="Write something… (optional)">${esc(d.body)}</textarea>`; }
+    if (d.t === "goal") { const st = goalSt(d); return `<div class="nd-chips">${bchip}${chip("nd-conf", st[2], st[1], d.conf !== "idea", GOAL_C[d.conf])}<label class="nd-lbl nd-sep" for="nd-target">${ic("target", 13)}Target</label><input class="input nd-in" id="nd-target" type="date" value="${d.target}" title="Target date (optional)">${tagChip("d-tags", d.tags)}</div>`; }
     if (d.t === "sticky") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<textarea id="nd-body" class="fd-desc nd-text nd-sticky" rows="4" placeholder="Write a sticky…" style="--c:${stkCol(d)[0]};--b:${stkCol(d)[1]}">${esc(d.body)}</textarea>
       <div class="nd-chips nd-stcs" role="radiogroup" aria-label="Colour">${Object.keys(STICKY_COLORS).map(k => `<button class="nd-stc${(d.color || "amber") === k ? " on" : ""}" data-a="nd-set:color|${k}" title="${k[0].toUpperCase() + k.slice(1)}" role="radio" aria-checked="${(d.color || "amber") === k}" style="--b:${STICKY_COLORS[k][1]}"></button>`).join("")}</div>`;
-    if (d.t === "deck") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<textarea id="nd-cards" class="fd-desc nd-text" rows="5" placeholder="One card per line: question | answer">${esc(d.cards)}</textarea>`;
+    if (d.t === "deck") return `${bchip ? `<div class="nd-chips">${bchip}</div>` : ""}<p class="nd-note">The deck opens right after: add cards there, or let a learn note fill it.</p>`;
     if (d.t === "canvas") return `<p class="nd-note">A free-form board for cards. It opens right after.</p>`;
     if (d.t === "file") return `<p class="nd-note">Pick one or more files from your computer${d.folder ? " for " + esc(folderName(d.folder)) : ""}.</p>`;
     if (d.t === "folder") return !modOn(d.space, "projects") ? "" : `<div class="nd-chips"><label class="nd-lbl" for="nd-target">${ic("target", 13)}Target date</label><input class="input nd-in" id="nd-target" type="date" value="${d.target}"></div><p class="nd-note">Optional: a folder with a target date is a project, with a countdown and its progress.</p>`;
@@ -3057,7 +4404,7 @@
     return `<div class="dialog nd" role="dialog" aria-modal="true" aria-label="New">
       <div class="dh"><span class="nd-crumb">${createCrumb()}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
       <div class="nd-types" role="radiogroup" aria-label="Type">${types.map(([t, icon, label], n) => `<button class="nd-type${d.t === t ? " on" : ""}" role="radio" aria-checked="${d.t === t}" data-a="nd-type:${t}" title="${label}  ·  Alt ${n + 1}">${ic(icon, 14)}${label}</button>`).join("")}</div>
-      <div class="db">${file || d.t === "sticky" ? "" : `<input class="big" id="dtitle" placeholder="${NEW_PH[d.t]}" autocomplete="off" value="${esc(d.name)}">`}${createBody()}</div>
+      <div class="db">${file || d.t === "sticky" ? "" : `<input class="big" id="dtitle" placeholder="${NEW_PH[d.t]}" autocomplete="off" value="${esc(d.name)}">`}${createBody()}${["todo", "goal", "folder"].includes(d.t) ? "" : `<div class="nd-chips">${tagChip("d-tags", d.tags)}</div>`}</div>
       <div class="df">${d.t === "event" ? `<button class="btn sm" data-a="nd-evmore">More options…</button>` : ""}${d.t === "todo" ? `<span class="nd-more"><button class="switch${d.more ? " on" : ""}" data-a="d-more" role="switch" aria-checked="${!!d.more}"></button>Create more</span>` : ""}<span style="flex:1"></span>
         <button class="btn primary" data-a="create">${file ? "Choose files…" : "Create " + what + " " + kbd([MOD, "⏎"])}</button></div></div>`;
   }
@@ -3077,7 +4424,7 @@
   function submitCreate() {
     syncCreate();
     const d = S.draft, name = (d.name || "").trim(), fid = d.folder || null, sp = fid ? (folder(fid) || {}).space : d.space, title = layer.querySelector("#dtitle");
-    const put = x => { if (!fid && sp) x.space = sp; if (fid) revealFolder(fid); return x; };
+    const put = x => { if (!fid && sp) x.space = sp; if (fid) revealFolder(fid); if ((d.tags || []).length) x.tags = d.tags.slice(); return x; };
     const at = modOn(sp, "boards") ? draftBoard(Object.assign({}, d, { space: sp })) : null, onBoard = (t, id) => { if (at && ["todo", "event", "note", "sticky", "goal", "deck", "file"].includes(t)) putOnBoard(at, t, id, sp); };
     const done = () => { S.draft = null; closeLayer(); };
     if (d.t === "file") { done(); return pickFiles(fid, ids => ids.forEach(id => { const f = find("file", id); if (f) { put(f); onBoard("file", id); } })); }
@@ -3098,7 +4445,8 @@
       if (fid) ev.folder = fid;
       D.events.push(put(ev)); onBoard("event", ev.id); toast("Event created");
     } else if (d.t === "note") {
-      const id = uid("n"); D.notes.unshift(put({ id, title: name, body: (d.body || "").trim(), labels: [], updated: "now", folder: fid }));
+      const id = uid("n"), n = put({ id, title: name, body: (d.body || "").trim(), updated: "now", folder: fid }); D.notes.unshift(n);
+      if (d.learn && modOn(sp, "learn")) learnLink(n, d.learnDeck && D.decks.find(k => k.id === d.learnDeck) || null);
       onBoard("note", id); done(); if (at) { render(); return toast("Note created"); } S.openFolders.add("x-notes"); return go("work/notes/" + id);
     } else if (d.t === "canvas") {
       const id = uid("b"); D.canvases.push(put({ id, name: name || "Untitled canvas", items: [], updated: "now", folder: fid }));
@@ -3108,9 +4456,8 @@
       if (d.target) g.target = d.target;
       D.horizons.push(g); onBoard("goal", g.id); toast(at ? "Goal created on " + boardLabel(at).replace("New board ", "") : "Goal created");
     } else if (d.t === "deck") {
-      const cards = (d.cards || "").split("\n").map(s => s.split("|").map(p => p.trim())).filter(([q, a]) => q && a).map(([q, a]) => ({ q, a }));
-      if (!cards.length) { const c = layer.querySelector("#nd-cards"), fromTitle = document.activeElement === title; c && c.focus(); if (!fromTitle) toast("Add at least one card: question | answer"); return; }
-      const k = put({ id: uid("d"), name, last: "now", folder: fid, cards, sessions: [], sr: { on: false, every: 2, next: addIso(TODAY_ISO, 2) } }); D.decks.unshift(k); onBoard("deck", k.id); toast("Deck created");
+      const k = put({ id: uid("d"), name, last: "now", folder: fid, cards: [], sessions: [], sr: { on: false, every: 2, next: addIso(TODAY_ISO, 2) } }); D.decks.unshift(k); onBoard("deck", k.id); toast("Deck created");
+      if (!at) { done(); return go("wiki/flashcards/" + k.id); }
     } else if (d.t === "folder") {
       const proj = d.target && modOn(sp, "projects");
       const f = { id: uid("f"), name, parent: fid, icon: proj ? "folder-kanban" : "folder", color: "", desc: "" };
@@ -3160,19 +4507,20 @@
     TYPES[e.type].list().unshift(e.item);
     toast(TYPES[e.type].name(e.item) + " restored");
   }
-  // the same "…" / right-click menu for every element
-  function itemMenu(el, t, id) {
+  // the same "…" / right-click menu for every element; lead: entries of a page's own that take the place of "Open"
+  function itemMenu(el, t, id, lead) {
     const x = find(t, id); if (!x) return;
     const T = TYPES[t];
     openMenu(el, [
-      ...(t === "todo" ? todoMenuItems(el, x) : [{ icon: T.icon(x), label: "Open", run: () => openItem(t, id) }]),
+      ...(lead || (t === "todo" ? todoMenuItems(el, x) : [{ icon: T.icon(x), label: "Open", run: () => openItem(t, id) }])),
       { icon: "folder-input", label: "Move to folder…", run: () => folderPicker(el, x.folder || null, fid => moveItem(t, id, fid)) },
       ...(D.spaces.length > 1 ? [{ icon: "layers", label: "Move to space…", run: () => spacePicker(el, x.space, sp => moveToSpace(t, id, sp)) }] : []),
+      { icon: "tag", label: "Tags" + ((x.tags || []).length ? "  ·  " + x.tags.join(", ") : "") + "…", run: () => tagPicker(el, x.tags || [], tags => { tagsSet(x, tags); if ("updated" in x) x.updated = "now"; render(); }) },
       { icon: "star", color: x.starred ? "var(--hl)" : "", label: x.starred ? "Unstar" : "Star", run: () => { x.starred = !x.starred; render(); } },
       ...(t === "todo" ? [{ icon: x.done ? "circle" : "circle-check", label: x.done ? "Mark as open" : "Mark as done", run: () => { x.done = !x.done; render(); } }] : []),
       ...(t === "deck" ? [{ icon: "repeat", label: "Review schedule  ·  " + srLabel(x) + "…", run: () => deckSrMenu(el, x) }] : []),
       "-",
-      { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => { const here = S.route === T.route(x) && T.fam === "content"; trashItem(t, id); here ? go(t === "note" ? "work/notes" : t === "sticky" ? "work/stickies" : t === "canvas" ? "work/canvas" : t === "chat" ? "ai/new" : t === "file" ? "files/trash" : S.lastRoute[S.curProd] || "pin/inbox") : render(); } },
+      { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => { const here = S.route === T.route(x) && (T.fam === "content" || t === "board"); trashItem(t, id); here ? go(t === "board" ? "plan/boards" : t === "note" ? "work/notes" : t === "sticky" ? "work/stickies" : t === "canvas" ? "work/canvas" : t === "chat" ? "ai/new" : t === "file" ? "files/trash" : S.lastRoute[S.curProd] || "pin/inbox") : render(); } },
     ]);
   }
   // a ToDo's fields one at a time, as menus: the row menu and the details panel share them
@@ -3218,6 +4566,7 @@
           ${prop("Status", "dg-set:conf", ic(st[2], 14, c), st[1], g.conf !== "idea")}
           ${modOn(g.space, "boards") ? prop("Board", "dg-set:board", ic("square-kanban", 14, "var(--text-secondary)"), at ? `${esc(at.b.name)}${at.c ? ` <span class="dp-dim">· ${esc(at.c.name)}</span>` : ""}` : "Not on a board", !!at) : ""}
           <div class="dp-k">Target date</div><label class="dp-v${g.target ? "" : " unset"}">${ic("flag", 14, "var(--text-secondary)")}<input type="date" class="dp-date" data-goal-target="${g.id}" value="${g.target || ""}" aria-label="Target date"></label>
+          ${prop("Tags", "dg-set:tags", ic("tag", 14, "var(--text-secondary)"), (g.tags || []).length ? tagDots(g.tags) : "Add tags", (g.tags || []).length)}
           ${prop("Folder", "dg-set:folder", f ? folderIcon(f, 14) : ic("folder", 14, "var(--text-secondary)"), f ? esc(f.name) : "No folder", f)}
           ${D.spaces.length > 1 ? prop("Space", "dg-set:space", sp ? spaceTile(sp, 14) : ic("layers", 14), sp ? esc(sp.name) : "No space", sp) : ""}
         </div>
@@ -3248,6 +4597,7 @@
           ${prop("Priority", "dp-set:prio", ic(pr.icon, 14, pr.color), pr.id ? pr.name : "Set priority", pr.id)}
           ${prop("Due date", "dp-set:due", ic("calendar", 14, late ? "var(--danger)" : "var(--text-secondary)"), x.due ? (late ? `<span style="color:var(--danger)">${fmtShort(dueIso(x))} · overdue</span>` : dueText(x) + (dd > 1 ? " · " + fmtShort(dueIso(x)) : "")) : "Set due date", x.due)}
           ${prop("Duration", "dp-set:dur", ic("timer", 14, "var(--text-secondary)"), x.dur ? fmtDur(x.dur) : "Set duration", x.dur)}
+          ${prop("Tags", "dp-set:tags", ic("tag", 14, "var(--text-secondary)"), (x.tags || []).length ? tagDots(x.tags) : "Add tags", (x.tags || []).length)}
           ${prop("Folder", "dp-set:folder", f ? folderIcon(f, 14) : ic("folder", 14, "var(--text-secondary)"), f ? esc(f.name) : "No folder", f)}
           ${D.spaces.length > 1 ? prop("Space", "dp-set:space", sp ? spaceTile(sp, 14) : ic("layers", 14), sp ? esc(sp.name) : "No space", sp) : ""}
         </div>
@@ -3259,7 +4609,7 @@
     </aside>`;
   }
   function openItem(t, id) {
-    if (t === "deck") return A.study(id);
+    if (t === "deck") return go("wiki/flashcards/" + id);
     const x = find(t, id); if (!x) return;
     if (t === "event") return openEditor(null, JSON.parse(JSON.stringify(x)));
     if (t === "goal") return openPanel(t, id);
@@ -3291,7 +4641,7 @@
     const d = S.tdraft, f = folder(d.folder), td = todo(d.todo), field = (icon, body) => `<div class="ce-f">${ic(icon, 16, "var(--text-tertiary)")}<div class="ce-fb">${body}</div></div>`;
     return `<div class="dialog" role="dialog" aria-modal="true">
       <div class="dh"><span class="pill-crumb">${f ? folderIcon(f, 13) + esc(f.name) : ic("timer", 13) + "Time tracking"}</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">${d.id ? "Edit" : "Add"} tracked time</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
-      <div class="db"><input class="big" id="tm-note" placeholder="What did you work on? Add #tags" value="${esc(d.note)}" autocomplete="off">
+      <div class="db">${tagField(`<input class="big" id="tm-note" placeholder="What did you work on? Add #tags" value="${esc(d.note)}" autocomplete="off">`, d.note, "tm-nf")}
         ${field("timer", `<div class="ce-when"><input class="input tm-num" id="tm-h" type="number" min="0" step="1" placeholder="0" value="${d.h}" aria-label="Hours"><span>h</span><input class="input tm-num" id="tm-m" type="number" min="0" max="59" step="1" placeholder="0" value="${d.m}" aria-label="Minutes"><span>min</span></div>`)}
         ${field("calendar", `<div class="ce-when"><input class="input ce-date" id="tm-date" type="date" value="${d.date}" aria-label="Day"><input class="input ce-time" id="tm-start" type="time" step="60" value="${d.start}" aria-label="Start time (optional)"><span class="pd-hint">Start time is optional</span></div>`)}
         ${field("folder", folderField(d.folder, "tm-folder"))}
@@ -3311,7 +4661,7 @@
     if (!d.id) D.timeLog.push(e);
     Object.assign(e, { date: d.date, min, folder: d.folder });
     if (note) e.note = note; else delete e.note;
-    if (tags.length) e.tags = tags; else delete e.tags;
+    tagsSet(e, [...new Set(tags.map(tagEnsure).filter(Boolean))]);
     if (d.start) e.start = inputToMin(d.start); else delete e.start;
     if (d.todo) e.todo = d.todo; else delete e.todo;
     if (d.folder) revealFolder(d.folder);
@@ -3491,7 +4841,8 @@
   }
 
   /* quick create: one menu for everything, split into Plan and Content; fid preselects the folder */
-  const ctxFolder = () => S.route.startsWith("folder/") ? S.route.split("/")[1] : null;
+  // the folder a page stands for: a folder page's own, a board's folder on its page
+  const ctxFolder = () => { const r = S.route, p = r.split("/"); return p[0] === "folder" ? p[1] || null : p[0] === "plan" && p[1] === "boards" && p[2] ? boardFolder(board(p[2])) : null; };
   // make an element: everything goes through "New", except tracked time (its own dialog) and chats
   function createItem(t, fid = null, name = "") {
     if (t === "time") return openTimeDialog(fid);
@@ -3525,7 +4876,7 @@
   function paletteItems() {
     const out = [];
     const add = (group, icon, label, run, k) => out.push({ group, icon, label, run, kbd: k });
-    add("Actions", "plus", "New…", () => openCreate(), ["C"]);
+    add("Actions", "plus", "New…", () => openCreate(), [MOD, "C"]);
     add("Actions", "circle", "Create ToDo", () => openCreate({ t: "todo" }));
     add("Actions", "calendar-plus", "Create event", () => openCreate({ t: "event" }));
     if (modHere("boards")) { add("Actions", "goal", "Create goal", () => openCreate({ t: "goal" })); add("Actions", "square-kanban", "Create board", () => A["board-add"]()); }
@@ -3536,10 +4887,9 @@
     if (modHere("projects")) add("Actions", "folder-kanban", "Create project folder", () => createItem("project", ctxFolder()));
     add("Actions", S.theme === "dark" ? "sun" : "moon", "Switch to " + (S.theme === "dark" ? "light" : "dark") + " theme", () => { S.theme = S.theme === "dark" ? "light" : "dark"; render(); });
     add("Actions", "panel-left", "Toggle sidebar", () => { S.collapsed = !S.collapsed; sbPeek = false; render(); }, ["["]);
-    [["pin/inbox", "inbox", "Inbox"], ["pin/calendar", "calendar", "Calendar"], ["pin/todos", "list-checks", "ToDos"], ["work/notes", "notebook-pen", "Notes"], ["files/all", "files", "Files"], ["work/stickies", "sticky-note", "Stickies"], ["files/recent", "clock", "Recent files"], ["work/canvas", "shapes", "Canvas"], ["plan/timelines", "chart-gantt", "Timeline"], ["plan/boards", "square-kanban", "Boards"], ["plan/time", "timer", "Time tracking"], ["start", "house", "Start"], ["wiki/flashcards", "gallery-vertical-end", "Flashcards"], ["wiki/practice", "dumbbell", "Practice"], ["wiki/practice/test", "clipboard-check", "Practice test"], ["wiki/practice/braindump", "brain", "Brain dump"], ["wiki/tutor", "graduation-cap", "AI Tutor"], ["wiki/tutor/chat", "messages-square", "Tutor conversation"], ["wiki/tutor/summary", "scroll-text", "Tutor summary"], ["wiki/progress", "trending-up", "Track & progress"], ["files/starred", "star", "Starred"], ["files/trash", "trash-2", "Trash"], ["files/kb", "library-big", "Knowledge base"], ["ai/new", "bot", "AI"], ["settings/general", "settings", "Settings"], ["settings/sidebar", "sliders-horizontal", "Customize sidebar"]]
+    [["pin/inbox", "inbox", "Inbox"], ["pin/calendar", "calendar", "Calendar"], ["pin/todos", "list-checks", "ToDos"], ["work/notes", "notebook-pen", "Notes"], ["files/all", "files", "Files"], ["ai/home", "sparkles", "AI"], ["work/stickies", "sticky-note", "Stickies"], ["files/recent", "clock", "Recent files"], ["work/canvas", "shapes", "Canvas"], ["plan/timelines", "chart-gantt", "Timeline"], ["plan/boards", "square-kanban", "Boards"], ["plan/time", "timer", "Time tracking"], ["start", "house", "Start"], ["wiki/flashcards", "gallery-vertical-end", "Flashcards"], ["wiki/practice", "dumbbell", "Practice"], ["wiki/practice/test", "clipboard-check", "Practice test"], ["wiki/practice/braindump", "brain", "Brain dump"], ["wiki/tutor", "graduation-cap", "AI Tutor"], ["wiki/tutor/chat", "messages-square", "Tutor conversation"], ["wiki/tutor/summary", "scroll-text", "Tutor summary"], ["wiki/progress", "trending-up", "Track & progress"], ["files/starred", "star", "Starred"], ["files/trash", "trash-2", "Trash"], ["files/kb", "library-big", "Knowledge base"], ["ai/new", "bot", "AI"], ["settings/general", "settings", "Settings"], ["settings/sidebar", "sliders-horizontal", "Customize sidebar"]]
       .filter(([r]) => !routeMod(r) || modHere(routeMod(r))).forEach(([r, i, l]) => add("Go to", i, l, () => go(r)));
     D.spaces.forEach(sp => add("Go to", "settings-2", "Settings: " + sp.name, () => go("settings/space/" + sp.id)));
-    D.boards.filter(b => modOn(b.space, "boards")).forEach(b => add("Boards", "square-kanban", b.name, () => go("plan/boards/" + b.id)));
     D.folders.forEach(f => add("Folders", f.icon || "folder", fpath(f.id).map(p => p.name).join(" / "), () => go("folder/" + f.id)));
     TYPE_KEYS.forEach(t => TYPES[t].list().filter(x => !TYPE_MOD[t] || modOn(x.space, TYPE_MOD[t])).forEach(x => add(TYPES[t].plural, TYPES[t].icon(x), TYPES[t].name(x), () => openItem(t, x.id))));
     return out;
@@ -3575,7 +4925,7 @@
       l => { const b = l.querySelector("#confirm-ok"); b.focus(); b.addEventListener("click", () => { closeLayer(); onOk(); }); });
   }
   function openShortcuts() {
-    const rows = [["Search / command menu", [MOD, "S"]], ["New (ToDo, event, note, goal…)", ["C"]], ["Type in “New”", ["Alt", "1", "–", "8"]], ["Toggle sidebar", ["["]], ["Start", ["0"]], ["Open a space", ["1", "–", "9"]], ["Settings", [","]], ["Close dialog or menu", ["Esc"]], ["Create from dialog", [MOD, "⏎"]], ["Element actions", ["Right-click"]], ["Move into a folder", ["Drag"]],
+    const rows = [["Search / command menu", [MOD, "S"]], ["New (ToDo, event, note, goal…)", [MOD, "C"]], ["Type in “New”", ["Alt", "1", "–", "8"]], ["Toggle sidebar", ["["]], ["Start", ["0"]], ["Open a space", ["1", "–", "9"]], ["Settings", [","]], ["Close dialog or menu", ["Esc"]], ["Create from dialog", [MOD, "⏎"]], ["Element actions", ["Right-click"]], ["Move into a folder", ["Drag"]],
       ["Calendar: day / week / month / year", ["D", "W", "M", "Y"]], ["Calendar: schedule / 4 days", ["S", "X"]], ["Calendar: today / next / previous", ["T", "J", "K"]], ["Calendar: new / edit / delete event", ["C", "E", "Del"]], ["Calendar: search / go to date", ["/", "G"]]];
     openLayer(`<div class="dialog" style="width:min(440px,calc(100vw - 32px))"><div class="dh"><span style="font:var(--type-heading)">Keyboard shortcuts</span><span style="flex:1"></span><button class="ib" data-a="close">${ic("x")}</button></div><div class="db">${rows.map(([l, k]) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-subtle)"><span style="color:var(--text-secondary)">${l}</span><span style="display:flex;gap:3px">${kbd(k)}</span></div>`).join("")}</div></div>`);
   }
@@ -3688,12 +5038,14 @@
     "sticky-color": (v, el) => { const x = find("sticky", v); if (!x) return; openMenu(el, Object.keys(STICKY_COLORS).map(k => ({ lead: `<span style="width:15px;display:grid;place-items:center"><span style="width:11px;height:11px;border-radius:3px;background:${STICKY_COLORS[k][1]}"></span></span>`, label: k[0].toUpperCase() + k.slice(1), check: (x.color || "amber") === k, run: () => { x.color = k; render(); } }))); },
     "bcol-add": (v) => { const b = board(v); if (!b) return; const c = { id: uid("bc"), name: "New column" }; b.cols.push(c); render(); focusEdit(`[data-edit="bcol-name:${b.id}:${c.id}"]`); },
     "bcol-menu": (v, el) => { const [bid, cid] = v.split("|"); boardColMenu(el, bid, cid); },
+    "board-folder": (v, el) => { const b = board(v); if (b) boardFolderPick(el, b); },
     "bcard-add": (v, el) => { const [bid, cid] = v.split("|"), b = board(bid); if (b) boardAddMenu(el, b, cid); },
     "bk-edit": (v) => { S.bEdit = v.split("|")[1]; render(); bkFocus(); },
     "bk-menu": (v, el) => { const [bid, kid] = v.split("|"); boardCardMenu(el, bid, kid); },
     "tm-open": (v) => openTimeDialog(null, v),
     "tm-menu": (v, el) => openMenu(el, [{ icon: "play", label: "Continue", run: () => tmContinue(v) }, { icon: "pencil", label: "Edit", run: () => openTimeDialog(null, v) },
-      { icon: "copy-plus", label: "Duplicate", run: () => { const e = D.timeLog.find(x => x.id === v); if (e) { D.timeLog.push(Object.assign(JSON.parse(JSON.stringify(e)), { id: uid("tm") })); render(); } } }, "-", { icon: "trash-2", color: "var(--danger)", label: "Delete…", run: () => deleteTime(v) }]),
+      { icon: "copy-plus", label: "Duplicate", run: () => { const e = D.timeLog.find(x => x.id === v); if (e) { D.timeLog.push(Object.assign(JSON.parse(JSON.stringify(e)), { id: uid("tm") })); render(); } } },
+      ...((e => e && e.parent && D.timeLog.some(x => x.id === e.parent) ? [{ icon: "unlink", label: "Detach from main session", run: () => { delete e.parent; render(); toast("Now a session of its own"); } }] : [])(D.timeLog.find(x => x.id === v))), "-", { icon: "trash-2", color: "var(--danger)", label: "Delete…", run: () => deleteTime(v) }]),
     "tm-folder": (v, el) => { syncTimeDraft(); folderPicker(el, S.tdraft.folder, fid => { S.tdraft.folder = fid; if (layer) { layer.innerHTML = timeDialogHtml(); layer.firstElementChild.style.animation = "none"; } }); },
     "tm-todo": (v, el) => { syncTimeDraft(); const d = S.tdraft, redraw = () => { if (layer) { layer.innerHTML = timeDialogHtml(); layer.firstElementChild.style.animation = "none"; } };
       openMenu(el, [{ icon: "circle-off", label: "No ToDo", check: !d.todo, run: () => { d.todo = null; redraw(); } }, "-", ...D.todos.filter(t => !t.done || t.id === d.todo).map(t => ({ icon: "circle", label: t.text, check: d.todo === t.id, run: () => { d.todo = t.id; if (!d.folder && t.folder) d.folder = t.folder; redraw(); } }))]); },
@@ -3751,6 +5103,7 @@
     "dp-close": () => closePanel(),
     "dp-set": (v, el) => { const x = S.panel && todo(S.panel.id); if (!x) return;
       if (v === "prio") todoPrioMenu(el, x); else if (v === "due") todoDueMenu(el, x); else if (v === "dur") todoDurMenu(el, x);
+      else if (v === "tags") tagPicker(el, x.tags || [], tags => { tagsSet(x, tags); render(); });
       else if (v === "folder") folderPicker(el, x.folder || null, fid => moveItem("todo", x.id, fid));
       else if (v === "space") spacePicker(el, x.space, sp => moveToSpace("todo", x.id, sp)); },
     "dp-timer": () => { const x = S.panel && todo(S.panel.id); if (x) todoTimer(x); },
@@ -3761,6 +5114,7 @@
         if (at) at.b.cards.splice(at.b.cards.indexOf(at.k), 1);
         if (to) putOnBoard(to, "goal", g.id, g.space); render(); toast(to ? "On " + boardLabel(to) : at ? "Removed from " + at.b.name : "Not on a board"); }); }
       else if (v === "folder") folderPicker(el, g.folder || null, fid => moveItem("goal", g.id, fid));
+      else if (v === "tags") tagPicker(el, g.tags || [], tags => { tagsSet(g, tags); render(); });
       else if (v === "space") spacePicker(el, g.space, sp => moveToSpace("goal", g.id, sp)); },
     "dg-trash": () => { const g = S.panel && find("goal", S.panel.id); if (!g) return; S.panel = null; trashItem("goal", g.id); render(); },
     "gs-done": (v) => { const [gid, sid] = v.split("|"), g = find("goal", gid), s = g && (g.steps || []).find(x => x.id === sid); if (s) { s.done = !s.done; render(); } },
@@ -3768,7 +5122,24 @@
     "todo-done": (v) => { const t = todo(v); if (!t) return; t.done = !t.done; closeLayer(); render(); toast(t.done ? "ToDo done" : "ToDo reopened"); },
     toast: (v) => toast(v),
     upload: () => pickFiles(ctxFolder()),
-    study: (v) => { S.study = { deck: v, i: 0, flipped: false, good: 0, started: Date.now() }; go("wiki/flashcards/" + v); },
+    study: (v) => { const k = find("deck", v); if (!k) return; if (!k.cards.length) { toast("This deck has no cards yet"); return go("wiki/flashcards/" + v); }
+      S.study = { deck: v, i: 0, flipped: false, good: 0, started: Date.now() }; go("wiki/flashcards/" + v + "/study"); },
+    "deck-new": () => { const F = deckFilter(); openCreate({ t: "deck", folder: F.folder && F.folder !== "none" ? F.folder : null }); },
+    "deck-f-folder": (v, el) => { const F = deckFilter(); folderPickMenu(el, F.folder, id => { F.folder = id; deckFSet(); }); },
+    "deck-f-src": (v, el) => { const F = deckFilter(), item = ([k, l, i]) => ({ icon: i, label: l, check: F.src === k, run: () => { F.src = k; deckFSet(); } }); openMenu(el, [item(DECK_SRC[0]), "-", ...DECK_SRC.slice(1).map(item)]); },
+    "deck-f-reset": () => { Object.assign(deckFilter(), { folder: "", src: "" }); deckFSet(); },
+    "dk-new": (v) => { S.dkEdit = "new:" + v; render(); dkFocus(); },
+    "dk-edit": (v) => { const [id, i] = v.split("|"), k = find("deck", id), c = k && k.cards[+i]; if (!c || c.note) return; c.id = c.id || uid("c"); S.dkEdit = c.id; render(); dkFocus(); },
+    "dk-x": () => { S.dkEdit = null; render(); },
+    "dk-save": () => { const f = document.querySelector("[data-dk-form]"); if (!f) return;
+      const [id, cid] = f.dataset.dkForm.split("|"), k = find("deck", id); if (!k) return;
+      const qi = f.querySelector(".dk-f-q"), ai = f.querySelector(".dk-f-a"), q = qi.value.trim(), a = ai.value.trim();
+      if (!q || !a) { toast(q ? "Add the back of the card" : "Add the front of the card"); (q ? ai : qi).focus(); return; }
+      if (cid) { const c = k.cards.find(x => x.id === cid); if (c) { c.q = q; c.a = a; } S.dkEdit = null; render(); toast("Card saved"); return; }
+      k.cards.push({ id: uid("c"), q, a }); render(); dkFocus(); toast("Card added"); }, // the form stays open for the next card
+    "dk-del": (v) => { const [id, cid] = v.split("|"), k = find("deck", id); if (!k) return; k.cards = k.cards.filter(c => c.id !== cid); S.dkEdit = null; render(); toast("Card deleted"); },
+    "fc-bin": () => { const els = fcBinFor; fcBinHide(); if (els && els[0].isConnected) fcDelete(els); },
+    "note-set": (v, el) => { const n = D.notes.find(x => x.id === v); if (n) noteSettings(el, n); },
     flip: () => { S.study.flipped = !S.study.flipped; render(); },
     rate: (v) => { const k = D.decks.find(x => x.id === S.study.deck), card = k.cards[S.study.i]; card.known = v === "good"; if (v === "good") S.study.good++; S.study.i++; S.study.flipped = false; k.last = "now";
       if (S.study.i >= k.cards.length) { logLearning("study", k.name, S.study.good, k.cards.length); deckReviewed(k, S.study.good, k.cards.length, S.study.started ? Math.max(1, Math.round((Date.now() - S.study.started) / 1000)) / 60 : k.cards.length); }
@@ -3778,7 +5149,7 @@
     "dump-deck": (v) => { S.dump = { deck: v, text: "", result: null }; render(); },
     "dump-check": () => { const t = document.getElementById("dump-text").value; if (!t.trim()) { toast("Write something first"); return; }
       const b = S.dump, deck = D.decks.find(k => k.id === b.deck) || D.decks[0]; b.text = t; b.result = t;
-      logLearning("braindump", deck.name, deck.cards.filter(x => recalled(t, x.a)).length, deck.cards.length); render(); },
+      const fc = deck.cards.filter(x => !x.obj); logLearning("braindump", deck.name, fc.filter(x => recalled(t, x.a)).length, fc.length); render(); },
     "dump-reset": () => { S.dump.text = ""; S.dump.result = null; render(); },
     "practice-restart": () => { S.practice = null; render(); },
     "tutor-ask": (v) => tutorAsk(v),
@@ -3813,31 +5184,49 @@
     "kb-remove": (v) => { const [id, name] = v.split("|"), k = D.knowledge.find(x => x.id === id); k.files = k.files.filter(n => n !== name); render(); toast("Removed from " + k.name); },
     "summary-src": (v) => { S.summary = v; render(); },
     "summary-note": () => { const s = summarySource(S.summary), id = "n" + Date.now().toString(36);
-      D.notes.unshift({ id, title: "Summary: " + s.title, body: s.points.map(x => "• " + x).join("\n"), labels: [], updated: "now", folder: null }); toast("Saved to Notes"); },
+      D.notes.unshift({ id, title: "Summary: " + s.title, body: s.points.map(x => "• " + x).join("\n"), updated: "now", folder: null }); toast("Saved to Notes"); },
     "tutor-send": () => tutorAsk(document.getElementById("tutor-prompt").value),
     "tutor-clear": () => { D.tutorLog.length = 0; render(); },
     "note-add": () => openCreate({ t: "note", folder: null }),
-    "note-labels": (v, el) => { const n = D.notes.find(x => x.id === v); n.labels = n.labels || [];
-      openMenu(el, Object.keys(D.labels).map(l => ({ lead: `<span style="width:15px;display:grid;place-items:center"><span style="width:8px;height:8px;border-radius:99px;background:${D.labels[l]}"></span></span>`, label: l, check: n.labels.includes(l),
-        run: () => { n.labels = n.labels.includes(l) ? n.labels.filter(x => x !== l) : n.labels.concat(l); n.updated = "now"; render(); } }))); },
+    "note-labels": (v, el) => { const n = D.notes.find(x => x.id === v); if (n) tagPicker(el, n.tags || [], tags => { tagsSet(n, tags); n.updated = "now"; render(); }); },
     "note-menu": (v, el) => itemMenu(el, "note", v),
     "note-new-menu": (v, el) => openMenu(el, [
       { icon: "file-text", label: "Blank note", run: () => A["note-add"]() },
-      { icon: "layout-template", label: "Meeting notes template", run: () => { const n = { id: uid("n"), title: "", body: "", labels: [], updated: "now", folder: null }; D.notes.unshift(n); S.openFolders.add("x-notes"); go("work/notes/" + n.id); n.title = "Meeting notes " + TODAY.getDate() + " " + MONTHS[TODAY.getMonth()]; n.body = "Attendees:\nAgenda:\nDecisions:\nNext steps:"; render(); } }]),
-    "notes-filter": (v, el) => openMenu(el, [{ icon: "list", label: "All labels", check: !S.notesLabel, run: () => { S.notesLabel = null; render(); } }, "-"].concat(Object.keys(D.labels).map(l => ({ lead: `<span style="width:15px;display:grid;place-items:center"><span style="width:8px;height:8px;border-radius:99px;background:${D.labels[l]}"></span></span>`, label: l, check: S.notesLabel === l, run: () => { S.notesLabel = l; render(); } })))),
+      { icon: "layout-template", label: "Meeting notes template", run: () => { const n = { id: uid("n"), title: "", body: "", updated: "now", folder: null }; D.notes.unshift(n); S.openFolders.add("x-notes"); go("work/notes/" + n.id); n.title = "Meeting notes " + TODAY.getDate() + " " + MONTHS[TODAY.getMonth()]; n.body = "Attendees:\nAgenda:\nDecisions:\nNext steps:"; render(); } }]),
+    "notes-filter": (v, el) => openMenu(el, [{ icon: "list", label: "All tags", check: !S.notesLabel, run: () => { S.notesLabel = null; render(); } }, "-"].concat(D.tags.map(t => t.name).map(l => ({ lead: `<span class="tg-ld"><span class="dot" style="background:${tagColor(l)}"></span></span>`, label: l, check: S.notesLabel === l, run: () => { S.notesLabel = l; render(); } })))),
     "notes-clear": () => { S.notesLabel = null; render(); },
     "notes-more": (v, el) => openMenu(el, [{ icon: "plus", label: "New note", run: () => A["note-add"]() }, { icon: "link", label: "Copy link to collection", run: () => toast("Link copied") }]),
     "note-del": (v) => { trashItem("note", v); go("work/notes"); },
     "cv-add": (kind) => { const wrap = document.querySelector(".canvas-wrap"), n = curBoard().items.length; addCanvasItem(kind, (wrap ? wrap.scrollLeft : 0) + 60 + n * 24 % 240, (wrap ? wrap.scrollTop : 0) + 60 + n * 24 % 240); },
-    "cv-del": (v) => { const b = boardOf(v); b.items.splice(b.items.findIndex(c => c.id === v), 1); render(); },
+    "cv-del": (v) => { const b = boardOf(v); b.items.splice(b.items.findIndex(c => c.id === v), 1); if (b.links) b.links = b.links.filter(l => l.from !== v && l.to !== v); render(); },
+    cvln: v => { // the bar over a selected arrow
+      const links = cvLinks(), l = links.find(x => x.id === cvSel); if (!l) return;
+      if (v === "label") return cvEditLabel(l.id);
+      if (v === "dash") { if (l.dash) delete l.dash; else l.dash = true; }
+      if (v === "head") { const nx = { end: "both", both: "none", none: "end" }[l.head || "end"]; if (nx === "end") delete l.head; else l.head = nx; }
+      if (v === "flip") { const f = l.from; l.from = l.to; l.to = f; }
+      if (v === "del") { links.splice(links.indexOf(l), 1); cvSel = null; }
+      curBoard().updated = "now"; save(); cvDraw();
+    },
     openrow: (v) => { const [id, route] = v.split("|"); S.openFolders.add(id); store.set("openFolders", [...S.openFolders]); go(route); },
     "canvas-menu": (v, el) => openMenu(el, [
       { icon: "layout-dashboard", label: "Open", run: () => go("work/canvas/" + v) },
-      { icon: "copy-plus", label: "Duplicate", run: () => { const b = D.canvases.find(x => x.id === v), s = Date.now().toString(36);
-        D.canvases.splice(D.canvases.indexOf(b) + 1, 0, { id: "b" + s, name: b.name + " (copy)", updated: "now", folder: b.folder || null, items: b.items.map((c, n) => Object.assign({}, c, { id: "cv" + s + n })) }); render(); toast("Canvas duplicated"); } },
+      { icon: "copy-plus", label: "Duplicate", run: () => { const b = D.canvases.find(x => x.id === v), s = Date.now().toString(36), ids = {};
+        const items = b.items.map((c, n) => Object.assign({}, c, { id: ids[c.id] = "cv" + s + n })), links = (b.links || []).map((l, n) => Object.assign({}, l, { id: "ln" + s + n, from: ids[l.from], to: ids[l.to] }));
+        D.canvases.splice(D.canvases.indexOf(b) + 1, 0, { id: "b" + s, name: b.name + " (copy)", updated: "now", folder: b.folder || null, items, links, ink: JSON.parse(JSON.stringify(b.ink || [])), bg: b.bg }); render(); toast("Canvas duplicated"); } },
       { icon: "folder-input", label: "Move to folder…", run: () => A.move("canvas|" + v, el) }, "-",
       { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => { trashItem("canvas", v); S.route === "work/canvas/" + v ? go("work/canvas") : render(); } }]),
     "canvas-add": () => openCreate({ t: "canvas", folder: null }),
+    "cv-set": (v, el) => { // one menu on the canvas page: its background, then what "…" offers for any element
+      const b = curBoard(); if (!b) return;
+      itemMenu(el, "canvas", b.id, [{ head: "Background" }, ...CV_BGS.map(([k, label, icon]) => ({ icon, label, check: (b.bg || "dots") === k, run: () => { if (k === "dots") delete b.bg; else b.bg = k; b.updated = "now"; render(); } })), "-"]);
+    },
+    "cv-draw": () => { cvDrawOn = !cvDrawOn; cvSel = null; render(); },
+    "ink-tool": v => { cvPen.tool = v; store.set("pen", cvPen); cvToolsSync(); },
+    "ink-color": v => { cvPen[cvPen.tool === "marker" ? "marker" : "pen"] = v; store.set("pen", cvPen); cvToolsSync(); },
+    "ink-size": v => { cvPen.size = +v; store.set("pen", cvPen); cvToolsSync(); },
+    "ink-undo": () => inkUndoDo(),
+    "canvas-tags": (v, el) => { const b = D.canvases.find(x => x.id === v); if (b) tagPicker(el, b.tags || [], tags => { tagsSet(b, tags); b.updated = "now"; render(); }); },
     tfold: (v) => { S.openFolders.has(v) ? S.openFolders.delete(v) : S.openFolders.add(v); store.set("openFolders", [...S.openFolders]); render(); },
     newfolder: (v) => createItem("folder", v || null),
     newcollection: () => { const id = uid("kb"); D.knowledge.push({ id, name: "New collection", files: [] }); S.openFolders.add(id); S.closedSecs.delete("kbase"); render(); toast("Collection created"); },
@@ -3893,7 +5282,11 @@
     "d-prio": (v, el) => openMenu(el, D.priorities.map(p => ({ icon: p.icon, color: p.color, label: p.name, check: S.draft.prio === p.id, run: () => { S.draft.prio = p.id; refreshDraftChips(); } }))),
     "d-due": (v, el) => openMenu(el, [["Today", 0], ["Tomorrow", 1], ["In 3 days", 3], ["Next week", 7]].map(([l, n]) => ({ icon: "calendar", label: l + "  ·  " + plusDays(n), check: S.draft.due === plusDays(n), run: () => { S.draft.due = plusDays(n); refreshDraftChips(); } })).concat(["-", { icon: "calendar-x", label: "No date", check: !S.draft.due, run: () => { S.draft.due = null; refreshDraftChips(); } }])),
     "d-dur": (v, el) => openMenu(el, DUR_OPTS.map(m => ({ icon: "timer", label: fmtDur(m), check: S.draft.dur === m, run: () => { S.draft.dur = m; refreshDraftChips(); } })).concat(["-", { icon: "timer-off", label: "No duration", check: !S.draft.dur, run: () => { S.draft.dur = null; refreshDraftChips(); } }])),
-    "d-folder": (v, el) => folderPicker(el, S.draft.folder, fid => { S.draft.folder = fid; if (fid && folder(fid)) S.draft.space = folder(fid).space; refreshDraftChips(); }),
+    "d-tags": (v, el) => tagPicker(el, S.draft.tags || [], tags => { S.draft.tags = tags; refreshDraftChips(); }),
+    "tag-color": (v, el) => { const t = tagFind(v); if (!t) return; openMenu(el, TAG_COLORS.map((c, i) => ({ lead: `<span class="tg-ld"><span class="dot" style="background:${c}"></span></span>`, label: TAG_COLOR_NAMES[i], check: t.color === c, run: () => { t.color = c; render(); } }))); },
+    "tag-del": v => { const n = tagUses(v), del = () => { tagDelete(v); render(); toast(`Tag “${v}” deleted`); };
+      if (!n) return del(); confirmDelete(`Delete the tag “${v}”?`, `It comes off ${n} ${n === 1 ? "element" : "elements"}. The elements themselves stay.`, del, "Delete tag"); },
+    "d-folder": (v, el) => folderPicker(el, S.draft.folder, fid => { S.draft.folder = fid; S.draft.folderPicked = true; if (fid && folder(fid)) S.draft.space = folder(fid).space; refreshDraftChips(); }),
     "d-more": (v, el) => { S.draft.more = !S.draft.more; el.classList.toggle("on", S.draft.more); },
     "nd-type": (v) => setCreateType(v),
     "nd-evmore": () => { // the full event editor (repeat, guests, reminders), with what was typed so far
@@ -3902,7 +5295,14 @@
       S.draft = null; closeLayer(); openEditor(null, ev);
     },
     "nd-space": (v, el) => openMenu(el, D.spaces.map(sp => ({ lead: spaceTile(sp, 16), label: sp.name, check: sp.id === S.draft.space, run: () => { syncCreate(); S.draft.space = sp.id; const f = folder(S.draft.folder); if (f && f.space !== sp.id) S.draft.folder = null; refreshDraftChips(); } }))),
-    "nd-board": (v, el) => { syncCreate(); const d = S.draft; boardPicker(el, d.space, draftBoard(d), at => { d.board = at; refreshDraftChips(); }); },
+    "nd-board": (v, el) => { syncCreate(); const d = S.draft; boardPicker(el, d.space, draftBoard(d), at => {
+      const nf = at && at.b ? boardFolder(board(at.b)) : null;
+      if (!d.folderPicked && (!d.folder || d.folder === d.fromBoard)) { d.folder = nf; d.fromBoard = nf; }
+      d.board = at; refreshDraftChips(); }); },
+    "nd-learn": () => { syncCreate(); S.draft.learn = !S.draft.learn; refreshDraftChips(); },
+    "nd-learn-deck": (v, el) => { syncCreate(); const d = S.draft, title = (d.name || "").trim() || "Untitled deck", set = id => { d.learnDeck = id; refreshDraftChips(); };
+      openMenu(el, [{ head: "Save the cards in" }, { icon: "plus", label: "New deck  ·  " + title, check: !d.learnDeck, run: () => set("") },
+        ...(D.decks.some(k => k.space === d.space) ? ["-", { head: "An existing deck" }, ...D.decks.filter(k => k.space === d.space).map(k => ({ icon: "gallery-vertical-end", label: k.name + (k.folder ? "  ·  " + folderName(k.folder) : ""), check: d.learnDeck === k.id, run: () => set(k.id) }))] : [])]); },
     "nd-set": (v) => { const [k, val] = v.split("|"); syncCreate(); S.draft[k] = val; refreshDraftChips(); },
     "nd-conf": (v, el) => openMenu(el, GOAL_ST.map(([k, l, icon]) => ({ icon, color: GOAL_C[k], label: l, check: S.draft.conf === k, run: () => { syncCreate(); S.draft.conf = k; refreshDraftChips(); } }))),
     "nd-evdur": (v, el) => openMenu(el, DUR_OPTS.map(m => ({ icon: "timer", label: fmtDur(m), check: S.draft.evdur === m, run: () => { syncCreate(); S.draft.evdur = m; refreshDraftChips(); } }))),
@@ -4074,11 +5474,232 @@
     const el = grip.closest(".cv-item"); e.preventDefault();
     drag = { el, id: el.dataset.cv, dx: e.clientX - el.offsetLeft, dy: e.clientY - el.offsetTop }; el.classList.add("dragging");
   });
-  document.addEventListener("pointermove", e => { if (!drag) return; drag.el.style.left = Math.max(0, e.clientX - drag.dx) + "px"; drag.el.style.top = Math.max(0, e.clientY - drag.dy) + "px"; });
+  document.addEventListener("pointermove", e => { if (!drag) return; drag.el.style.left = Math.max(0, e.clientX - drag.dx) + "px"; drag.el.style.top = Math.max(0, e.clientY - drag.dy) + "px"; cvDraw(); });
   document.addEventListener("pointerup", () => {
     if (!drag) return; const c = cvFind(drag.id);
     if (c) { c.x = drag.el.offsetLeft; c.y = drag.el.offsetTop; } drag.el.classList.remove("dragging"); drag = null;
   });
+
+  // canvas arrows: drag from a dot on a card's edge onto another card; let go on empty space for a new card that is already connected.
+  // A click on an arrow selects it (bar above it: label, dashed, heads, reverse, delete); a double-click edits its label.
+  let cvSel = null, cvEd = null, lk = null;
+  const cvLinks = () => { const b = curBoard(); return b ? (b.links = b.links || []) : []; };
+  function cvDraw() {
+    const cv = document.getElementById("canvas"); if (!cv) return;
+    const links = cvLinks(); if (cvSel && !links.some(l => l.id === cvSel)) cvSel = null;
+    const mids = cvPaint(cv, links, { sel: cvSel, edit: cvEd });
+    let bar = cv.querySelector(":scope > .cv-lbar");
+    if (!cvSel || !mids[cvSel]) { if (bar) bar.remove(); return; }
+    const l = links.find(x => x.id === cvSel), hd = l.head || "end";
+    if (!bar) { bar = document.createElement("div"); bar.className = "cv-lbar"; cv.append(bar); }
+    bar.innerHTML = `<button class="ib sm" data-a="cvln:label" title="Label  Enter">${ic("type", 14)}</button><button class="ib sm${l.dash ? " on" : ""}" data-a="cvln:dash" title="Dashed line">${ic("ellipsis", 14)}</button>`
+      + `<button class="ib sm" data-a="cvln:head" title="Arrowheads: ${hd === "end" ? "one end" : hd === "both" ? "both ends" : "none"}">${ic(hd === "both" ? "arrow-left-right" : hd === "none" ? "minus" : "move-right", 14)}</button>`
+      + `<button class="ib sm" data-a="cvln:flip" title="Reverse direction">${ic("arrow-right-left", 14)}</button><span class="sep"></span><button class="ib sm" data-a="cvln:del" title="Delete arrow  Del">${ic("trash-2", 14)}</button>`;
+    bar.style.left = mids[cvSel][0] + "px"; bar.style.top = mids[cvSel][1] + "px";
+  }
+  const cvRO = typeof ResizeObserver === "function" ? new ResizeObserver(() => requestAnimationFrame(cvDraw)) : null; // a card grows while you type
+  function cvAfterRender() {
+    if (cvRO) cvRO.disconnect();
+    const cv = document.getElementById("canvas"); if (!cv) { cvSel = cvEd = null; cvDrawOn = false; inkCur = null; return; }
+    cvDraw(); if (cvRO) cv.querySelectorAll(":scope > .cv-item").forEach(el => cvRO.observe(el));
+  }
+  function cvLink(from, to, quiet) {
+    const links = cvLinks(); if (from === to) return;
+    if (links.some(l => l.from === from && l.to === to || l.from === to && l.to === from)) { if (!quiet) toast("These cards are already connected"); return; }
+    const l = { id: uid("ln"), from, to }; links.push(l); curBoard().updated = "now";
+    if (!quiet) { cvSel = l.id; save(); cvDraw(); }
+  }
+  function cvEditLabel(id) {
+    cvSel = cvEd = id; cvDraw();
+    const el = [...document.querySelectorAll("#canvas > .cv-lbl")].find(x => x.dataset.lbl === id); if (!el) return;
+    el.contentEditable = "true"; el.focus();
+    const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+  }
+  const cvPt = (cv, e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  function cvLinkEnd(e) { // ends a drag from a dot: cleans up and says where it was let go
+    const L = lk; lk = null; L.path.remove(); L.cv.classList.remove("linking"); if (L.over) L.over.classList.remove("lk-on"); return L;
+  }
+  document.addEventListener("pointerdown", e => {
+    const port = e.target.closest && e.target.closest("#canvas > .cv-item > .cv-port"); if (!port) return;
+    e.preventDefault(); e.stopPropagation();
+    if (document.activeElement && document.activeElement.isContentEditable) document.activeElement.blur();
+    const el = port.parentElement, cv = el.parentElement, b = cvBox(el), d = CV_SIDE[port.dataset.port] || CV_SIDE.r;
+    cvSel = null; cvDraw();
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path"); path.setAttribute("class", "cv-tmp"); cv.querySelector(":scope > svg.cv-links").appendChild(path);
+    lk = { from: el.dataset.cv, el, cv, d, s: [b.x + b.w / 2 + d[0] * b.w / 2, b.y + b.h / 2 + d[1] * b.h / 2], path, x0: e.clientX, y0: e.clientY, over: null };
+    cv.classList.add("linking"); try { port.setPointerCapture(e.pointerId); } catch (_) {}
+  }, true);
+  document.addEventListener("pointermove", e => {
+    if (!lk) return;
+    const t = document.elementFromPoint(e.clientX, e.clientY), it = t && t.closest(".cv-item"), over = it && it.parentElement === lk.cv && it !== lk.el ? it : null;
+    if (over !== lk.over) { if (lk.over) lk.over.classList.remove("lk-on"); if (over) over.classList.add("lk-on"); lk.over = over; }
+    if (over) { const r = cvRoute(cvBox(lk.el), cvBox(over)); lk.path.setAttribute("d", `M${r.s} C${r.c1} ${r.c2} ${r.e}`); return; } // snaps to where the arrow will go
+    const p = cvPt(lk.cv, e), k = Math.max(30, Math.min(120, Math.hypot(p[0] - lk.s[0], p[1] - lk.s[1]) / 2));
+    lk.path.setAttribute("d", `M${lk.s} C${lk.s[0] + lk.d[0] * k},${lk.s[1] + lk.d[1] * k} ${p} ${p}`);
+  });
+  document.addEventListener("pointerup", e => {
+    if (!lk) return; const L = cvLinkEnd();
+    if (L.over) return cvLink(L.from, L.over.dataset.cv);
+    const wr = L.cv.parentElement.getBoundingClientRect(), inside = e.clientX >= wr.left && e.clientX <= wr.right && e.clientY >= wr.top && e.clientY <= wr.bottom;
+    if (!inside || Math.hypot(e.clientX - L.x0, e.clientY - L.y0) < 40) return;
+    const p = cvPt(L.cv, e), w = 220, h = 62, x = L.d[0] < 0 ? p[0] - w : L.d[0] > 0 ? p[0] : p[0] - w / 2, y = L.d[1] < 0 ? p[1] - h : L.d[1] > 0 ? p[1] : p[1] - h / 2;
+    const id = "cv" + Date.now().toString(36);
+    curBoard().items.push({ id, kind: "card", text: "", x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)), w, color: "amber" });
+    cvLink(L.from, id, true); render(); setTimeout(() => { const t = document.querySelector(`[data-edit="canvas:${id}"]`); t && t.focus(); });
+  });
+  document.addEventListener("pointercancel", () => { if (lk) cvLinkEnd(); });
+  document.addEventListener("pointerdown", e => { // select an arrow (or its label); anything else drops the selection
+    const t = e.target; if (!t.closest || !document.getElementById("canvas")) return;
+    const g = t.closest("#canvas .cv-ln, #canvas > .cv-lbl");
+    if (g) { const id = g.dataset.ln || g.dataset.lbl; if (id !== cvSel) { cvSel = id; cvDraw(); } return; }
+    if (cvSel && !t.closest(".cv-lbar")) { cvSel = null; cvDraw(); }
+  });
+  document.addEventListener("dblclick", e => { const g = e.target.closest && e.target.closest("#canvas .cv-ln, #canvas > .cv-lbl"); if (!g || g.isContentEditable) return; e.preventDefault(); cvEditLabel(g.dataset.ln || g.dataset.lbl); });
+  document.addEventListener("focusout", e => {
+    const el = e.target.closest && e.target.closest("#canvas > .cv-lbl"); if (!el || !el.isContentEditable) return;
+    const l = cvLinks().find(x => x.id === el.dataset.lbl), text = el.innerText.replace(/\s+/g, " ").trim();
+    el.removeAttribute("contenteditable"); cvEd = null;
+    if (l && (l.label || "") !== text) { if (text) l.label = text; else delete l.label; curBoard().updated = "now"; save(); }
+    cvDraw();
+  });
+  // drawing: in draw mode a layer over the canvas takes the pointer. A pen (Apple Pencil) or the mouse draws, and so does a finger
+  // until a pen has been used; after that one finger scrolls, so a hand resting on the screen does not draw. Two fingers always scroll.
+  let cvDrawOn = false, inkCur = null, inkPenSeen = false, inkLast = null;
+  const inkUndo = [], inkTouch = new Map(), INK_PW = [1.6, 3, 6], INK_MW = [10, 16, 26];
+  const cvPen = Object.assign({ tool: "pen", pen: "ink", marker: "yellow", size: 1 }, store.get("pen", {}));
+  function cvToolsHtml() {
+    const t = cvPen.tool, mk = t === "marker", cols = mk ? INK_M : INK_C, cur = mk ? cvPen.marker : cvPen.pen;
+    const tool = (k, icon, label, key) => `<button class="ib${t === k ? " on" : ""}" data-a="ink-tool:${k}" title="${label}  ${key}">${ic(icon, 16)}</button>`;
+    return `<div class="cv-tools" role="toolbar" aria-label="Drawing tools">${tool("pen", "pen-line", "Pen", "P")}${tool("marker", "highlighter", "Highlighter", "H")}${tool("eraser", "eraser", "Eraser", "E · or hold the pen's eraser button")}`
+      + (t === "eraser" ? "" : `<span class="sep"></span>${Object.keys(cols).map(c => `<button class="ink-sw${c === cur ? " on" : ""}" data-a="ink-color:${c}" title="${c === "ink" ? "Black" : c[0].toUpperCase() + c.slice(1)}" style="--sw:${cols[c]}"></button>`).join("")}`
+      + `<span class="sep"></span>${[0, 1, 2].map(i => `<button class="ink-sz${cvPen.size === i ? " on" : ""}" data-a="ink-size:${i}" title="${["Thin", "Medium", "Thick"][i]}"><span style="width:${[4, 7, 11][i]}px;height:${[4, 7, 11][i]}px"></span></button>`).join("")}`)
+      + `<span class="sep"></span><button class="ib" data-a="ink-undo" title="Undo  ${MOD}+Z">${ic("undo-2", 16)}</button><button class="btn sm primary" data-a="cv-draw">Done</button></div>`;
+  }
+  function cvToolsSync() { const el = document.querySelector(".cv-tools"); if (el) el.outerHTML = cvToolsHtml(); const cv = document.getElementById("canvas"); if (cv) cv.classList.toggle("erasing", cvPen.tool === "eraser"); }
+  function inkRepaint() { const svg = document.querySelector("#canvas > svg.cv-ink"), b = curBoard(); if (svg && b) svg.innerHTML = (b.ink || []).map(inkPath).join(""); }
+  function inkHere(c) { // if the page was drawn again in the middle of a stroke, the stroke carries on on the new canvas
+    if (c.cv.isConnected) return true;
+    const cv = document.getElementById("canvas"), svg = cv && cv.querySelector(":scope > svg.cv-ink"); if (!svg) return false;
+    c.cv = cv; if (c.g) svg.appendChild(c.g); return true;
+  }
+  function inkAdd(ev) {
+    const c = inkCur; if (!inkHere(c)) return;
+    const q = cvPt(c.cv, ev), p = c.st.p, n = p.length; c.at = q;
+    if (n && Math.hypot(q[0] - p[n - 3], q[1] - p[n - 2]) < 1.5) return;
+    let w = c.size;
+    if (c.st.k === "p" && c.pen) { const pr = ev.pressure > 0 ? ev.pressure : c.pr || .5, t = c.size * (0.35 + pr * 1.3); c.pr = pr; w = c.w == null ? t : c.w * 0.65 + t * 0.35; c.w = w; } // pressure, smoothed
+    p.push(inkF(q[0]), inkF(q[1]), inkF(w)); c.g.innerHTML = inkPath(c.st);
+  }
+  // hold the pen still for a moment (INK_HOLD ms) and what it drew becomes a clean shape; keep holding and move to turn and resize it
+  const INK_HOLD = 600;
+  function inkWait(c, q) {
+    if (c.hold && Math.hypot(q[0] - c.hold[0], q[1] - c.hold[1]) <= 5) return; // still resting: the clock keeps running
+    c.hold = q; clearTimeout(c.timer); c.timer = setTimeout(() => inkSnap(c), INK_HOLD);
+  }
+  function inkSnap(c) {
+    if (inkCur !== c || c.adj || !inkHere(c)) return;
+    const sh = inkShape(c.st.p); if (!sh) return;
+    const p = c.st.p; let w = 0; for (let i = 2; i < p.length; i += 3) w += p[i];
+    const pts = sh.pts, at = c.at || pts[pts.length - 1];
+    const cx = sh.cl ? pts.reduce((t, v) => t + v[0], 0) / pts.length : pts[0][0], cy = sh.cl ? pts.reduce((t, v) => t + v[1], 0) / pts.length : pts[0][1]; // it turns around its middle, a line around its start
+    c.adj = { base: pts, cx, cy, a0: Math.atan2(at[1] - cy, at[0] - cx), d0: Math.hypot(at[0] - cx, at[1] - cy), w: inkF(w / (p.length / 3)) };
+    c.st.sh = 1; if (sh.cl) c.st.cl = 1;
+    inkPose(c, at);
+  }
+  function inkPose(c, q) { // the shape follows the pen: turned by the pen's angle around the middle, grown or shrunk by its distance
+    const A = c.adj, far = A.d0 > 12, rot = far ? Math.atan2(q[1] - A.cy, q[0] - A.cx) - A.a0 : 0, k = far ? Math.max(.1, Math.min(10, Math.hypot(q[0] - A.cx, q[1] - A.cy) / A.d0)) : 1;
+    const cs = Math.cos(rot) * k, sn = Math.sin(rot) * k, out = [];
+    A.base.forEach(([x, y]) => { const dx = x - A.cx, dy = y - A.cy; out.push(inkF(A.cx + dx * cs - dy * sn), inkF(A.cy + dx * sn + dy * cs), A.w); });
+    c.st.p = out; c.g.innerHTML = inkPath(c.st);
+  }
+  function inkHits(s, q, r) { // does the eraser at q, r wide, touch stroke s
+    const p = s.p || [], m = s.k === "m" ? (+p[2] || 16) / 2 : 0, n = p.length;
+    for (let j = 0; j < n; j += 3) { const d = j ? inkSeg(q, p[j - 3], p[j - 2], p[j], p[j + 1]) : Math.hypot(q[0] - p[0], q[1] - p[1]); if (d <= r + (m || p[j + 2] / 2)) return true; }
+    return !!s.cl && n > 3 && inkSeg(q, p[n - 3], p[n - 2], p[0], p[1]) <= r + (m || p[2] / 2);
+  }
+  function inkErase(q) { // the eraser takes away whole strokes it touches
+    const c = inkCur; if (!inkHere(c)) return;
+    const ink = c.b.ink || []; let hit = false;
+    for (let i = ink.length - 1; i >= 0; i--) if (inkHits(ink[i], q, 7)) { c.gone.push([i, ink[i]]); ink.splice(i, 1); hit = true; }
+    if (hit) inkRepaint();
+  }
+  function inkStop(keep) { // ends the stroke (or eraser pass) under way
+    const c = inkCur; inkCur = null; if (!c) return; clearTimeout(c.timer);
+    if (c.erase) { c.cv.classList.toggle("erasing", cvPen.tool === "eraser"); if (c.gone.length) { inkUndo.push({ b: c.b.id, del: c.gone }); c.b.updated = "now"; save(); } return; }
+    c.g.remove();
+    if (keep && c.st.p.length) {
+      (c.b.ink = c.b.ink || []).push(c.st); inkUndo.push({ b: c.b.id, add: c.st.id }); c.b.updated = "now"; save();
+      inkLast = c.st.sh ? null : { st: c.st, b: c.b, t: performance.now(), size: c.size, w: c.w, pr: c.pr };
+    }
+    inkRepaint();
+  }
+  function inkUndoDo() { // the last stroke or eraser pass on this canvas
+    const b = curBoard(); let i = inkUndo.length - 1; while (i >= 0 && (!b || inkUndo[i].b !== b.id)) i--;
+    if (i < 0) { toast("Nothing to undo"); return; }
+    const u = inkUndo.splice(i, 1)[0]; b.ink = b.ink || [];
+    if (u.add) b.ink = b.ink.filter(s => s.id !== u.add); else u.del.slice().reverse().forEach(([at, s]) => b.ink.splice(Math.min(at, b.ink.length), 0, s));
+    b.updated = "now"; save(); inkRepaint();
+  }
+  document.addEventListener("pointerdown", e => {
+    const lay = e.target.closest && e.target.closest("#canvas > .cv-draw-layer"); if (!lay) return;
+    e.preventDefault();
+    if (e.pointerType === "pen") inkPenSeen = true;
+    if (e.pointerType === "touch") {
+      inkTouch.set(e.pointerId, [e.clientX, e.clientY]);
+      if (inkPenSeen || inkTouch.size > 1) { if (inkCur && inkCur.touch) inkStop(!!inkCur.erase); return; } // this touch scrolls; a stroke a finger had begun is dropped
+    }
+    if (e.button === 2) return; // a pen's barrel button that works as a right click does not draw
+    if (inkCur) inkStop(true); // a stroke whose end never arrived is finished first
+    const cv = lay.parentElement, b = curBoard(); if (!b) return;
+    try { lay.setPointerCapture(e.pointerId); } catch (_) {}
+    const base = { pid: e.pointerId, touch: e.pointerType === "touch", pen: e.pointerType === "pen", cv, b };
+    // the eraser tool, or a pen's eraser: its erase button held down (as on the Surface Pen) or the pen turned round
+    if (cvPen.tool === "eraser" || e.button === 5 || e.buttons & 32) { inkLast = null; inkCur = Object.assign(base, { erase: true, gone: [] }); cv.classList.add("erasing"); inkErase(cvPt(cv, e)); return; }
+    const mk = cvPen.tool === "marker", g = document.createElementNS("http://www.w3.org/2000/svg", "g"), q = cvPt(cv, e), L = inkLast; inkLast = null;
+    let more = { size: (mk ? INK_MW : INK_PW)[cvPen.size] || 3, w: null, st: { id: uid("ik"), k: mk ? "m" : "p", c: mk ? cvPen.marker : cvPen.pen, p: [] } };
+    // a pen that touches down again right away, next to where the last stroke ended, lost contact for a moment (older pens do): the line carries on
+    if (L && L.b === b && L.st.k === more.st.k && performance.now() - L.t < 100 && (b.ink || []).includes(L.st)) {
+      const p = L.st.p, n = p.length;
+      if (Math.hypot(q[0] - p[n - 3], q[1] - p[n - 2]) < 24) {
+        b.ink.splice(b.ink.indexOf(L.st), 1); const u = inkUndo.map(x => x.add).lastIndexOf(L.st.id); if (u >= 0) inkUndo.splice(u, 1);
+        more = { size: L.size, w: L.w, pr: L.pr, st: L.st }; inkRepaint();
+      }
+    }
+    cv.querySelector(":scope > svg.cv-ink").appendChild(g);
+    inkCur = Object.assign(base, { g }, more);
+    inkAdd(e); inkWait(inkCur, inkCur.at);
+  });
+  document.addEventListener("contextmenu", e => { if (e.target.closest && e.target.closest("#canvas > .cv-draw-layer")) e.preventDefault(); }); // no browser menu from the pen's right-click button
+  document.addEventListener("pointermove", e => {
+    if (e.pointerType === "pen" && !inkCur && cvDrawOn) { const cv = document.getElementById("canvas"); if (cv) cv.classList.toggle("erasing", cvPen.tool === "eraser" || !!(e.buttons & 32)); } // the eraser cursor while it hovers
+    if (e.pointerType === "touch" && inkTouch.has(e.pointerId)) {
+      const last = inkTouch.get(e.pointerId); inkTouch.set(e.pointerId, [e.clientX, e.clientY]);
+      if (inkPenSeen || inkTouch.size > 1) { const wr = document.querySelector(".canvas-wrap"); if (wr) { wr.scrollLeft -= (e.clientX - last[0]) / inkTouch.size; wr.scrollTop -= (e.clientY - last[1]) / inkTouch.size; } return; }
+    }
+    if (!inkCur || e.pointerId !== inkCur.pid) return;
+    const evs = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
+    (evs.length ? evs : [e]).forEach(ev => {
+      const c = inkCur; if (!c) return;
+      if (c.erase) inkErase(cvPt(c.cv, ev)); else if (c.adj) { if (inkHere(c)) inkPose(c, cvPt(c.cv, ev)); } else inkAdd(ev);
+    });
+    if (inkCur && !inkCur.erase && !inkCur.adj && inkCur.at) inkWait(inkCur, inkCur.at);
+  });
+  const inkUp = e => { if (e.pointerType === "touch") inkTouch.delete(e.pointerId); if (inkCur && e.pointerId === inkCur.pid) inkStop(true); };
+  document.addEventListener("pointerup", inkUp); document.addEventListener("pointercancel", inkUp);
+  document.addEventListener("keydown", e => {
+    if (!cvDrawOn || layer || menuEl || !document.getElementById("canvas") || /INPUT|TEXTAREA/.test(e.target.tagName) || e.target.isContentEditable) return;
+    const k = e.key.toLowerCase(), tools = { p: "pen", h: "marker", e: "eraser" };
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && k === "z") { e.preventDefault(); e.stopImmediatePropagation(); inkUndoDo(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); cvDrawOn = false; render(); }
+    else if (!e.metaKey && !e.ctrlKey && !e.altKey && tools[k]) { e.preventDefault(); e.stopImmediatePropagation(); A["ink-tool"](tools[k]); }
+  }, true);
+  document.addEventListener("keydown", e => {
+    if (e.target.classList && e.target.classList.contains("cv-lbl") && e.key === "Enter") { e.preventDefault(); e.target.blur(); return; }
+    if (!cvSel || layer || menuEl || !document.getElementById("canvas") || /INPUT|TEXTAREA/.test(e.target.tagName) || e.target.isContentEditable) return;
+    if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); e.stopImmediatePropagation(); A.cvln("del"); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); cvSel = null; cvDraw(); }
+    else if (e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); cvEditLabel(cvSel); }
+  }, true);
 
   // keep the assistant draft across re-renders
   document.addEventListener("input", e => { const ed = e.target.dataset && e.target.dataset.edit || ""; if (ed.startsWith("goal-title:")) document.querySelectorAll(`[data-gt="${ed.slice(11)}"]`).forEach(n => n.textContent = e.target.innerText.trim()); if (ed.startsWith("todo-text:")) document.querySelectorAll(`[data-tt="${ed.slice(10)}"]`).forEach(n => n.textContent = e.target.innerText.trim());
@@ -4115,6 +5736,7 @@
       const tile = el.closest("[data-fsel]"); if (tile) { tile.setAttribute("draggable", "true"); tile.title = f.name; }
       document.querySelectorAll(`.sidebar [data-a="openfolder:${id}"] .lbl`).forEach(x => x.textContent = f.name);
     }
+    if (kind === "deck-name") { const k = find("deck", id); if (k) { if (text) k.name = text; else el.textContent = k.name; } }
     if (kind === "board-name") { const b = board(id); if (b) { if (text) b.name = text; else el.textContent = b.name; document.querySelectorAll(`.sidebar [data-a="go:plan/boards/${id}"] .lbl`).forEach(x => x.textContent = b.name); } }
     if (kind === "bcol-name") { const b = board(id), c = b && b.cols.find(x => x.id === n); if (c) { if (text) c.name = text; else el.textContent = c.name; } }
     save();
@@ -4123,6 +5745,15 @@
   document.addEventListener("keydown", e => {
     const typing = /INPUT|TEXTAREA/.test(e.target.tagName) || e.target.isContentEditable;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); if (!layer) openPalette(); else if (layer.querySelector(".palette")) closeLayer(); return; } // search; the browser's "save page" never shows
+    // new: Ctrl+C (⌘C) like C, in the calendar an event on the day shown; selected text or a focused field still copies
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c" && !typing && !layer && !String(getSelection())) {
+      e.preventDefault(); if (S.route === "pin/calendar") openCreate({ t: "event", date: S.cal.date, folder: S.cal.folder || null }); else openCreate(); return;
+    }
+    if (e.target.closest && e.target.closest("[data-dk-form]")) { // a card on a deck page: Enter goes to the back, Ctrl/Cmd+Enter saves, Esc cancels
+      if (e.key === "Escape") { e.preventDefault(); A["dk-x"](); return; }
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); A["dk-save"](); return; }
+      if (e.key === "Enter" && !e.shiftKey && e.target.classList.contains("dk-f-q")) { e.preventDefault(); e.target.closest("[data-dk-form]").querySelector(".dk-f-a").focus(); return; }
+    }
     if (e.key === "Escape" && /^folder-name:/.test((e.target.dataset && e.target.dataset.edit) || "")) { const f = folder(e.target.dataset.edit.split(":")[1]); if (f) e.target.textContent = f.name; e.target.blur(); return; }
     if (e.key === "Escape") { if (menuEl) closeMenu(); else if (layer) closeLayer(); else if (calPop) closeCalPop(); else if (typing) e.target.blur(); else if (S.panel) closePanel(); return; }
     if (e.altKey && layer && S.draft && layer.querySelector(".nd") && /^Digit[1-9]$/.test(e.code)) { e.preventDefault(); const T = newTypes(S.draft.space)[+e.code.slice(5) - 1]; if (T) setCreateType(T[0]); return; }
@@ -4132,7 +5763,7 @@
       if (g && text) { (g.steps = g.steps || []).push({ id: uid("gs"), text, done: false }); render(); const n = document.getElementById("gs-new"); n && n.focus(); }
       return;
     }
-    if (e.key === "Enter" && e.target.dataset && /^(goal-title|goal-step|board-name|bcol-name|folder-name):/.test(e.target.dataset.edit || "")) { e.preventDefault(); e.target.blur(); return; }
+    if (e.key === "Enter" && e.target.dataset && /^(goal-title|goal-step|board-name|bcol-name|folder-name|deck-name):/.test(e.target.dataset.edit || "")) { e.preventDefault(); e.target.blur(); return; }
     if (e.target.id === "bk-edit" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.blur(); return; }
     if (e.target.id === "sp-name" && e.key === "Enter") { e.preventDefault(); e.target.blur(); return; }
     if (layer && layer.querySelector(".cal-ed") && ((e.metaKey || e.ctrlKey) && e.key === "Enter" || (e.target.id === "ce-title" && e.key === "Enter"))) { e.preventDefault(); saveEd(); return; }
@@ -4161,7 +5792,7 @@
     if (!typing && !layer && fxKey(e)) { e.preventDefault(); return; }
     if (typing || layer || e.metaKey || e.ctrlKey || e.altKey) return;
     if (S.route === "pin/calendar" && calKey(e)) return;
-    if (/^wiki\/flashcards\/./.test(S.route) && S.study.deck) {
+    if (/^wiki\/flashcards\/[^/]+\/study$/.test(S.route) && S.study.deck) {
       if (e.key === " ") { e.preventDefault(); A.flip(); return; }
       if (S.study.flipped && (e.key === "1" || e.key === "2")) { A.rate(e.key === "1" ? "again" : "good"); return; }
     }
@@ -4200,16 +5831,29 @@
   setTimeout(tmAwayCheck);
   // the timer's note saves as it is typed; Enter starts the timer
   document.addEventListener("input", e => { if (e.target.id === "tm-q") { D.timer.note = e.target.value; save(); } });
+  // keep the marked #tags under the text: after typing, moving the caret or scrolling the field
+  const isTagInput = t => t && t.matches && t.matches(".tg-field>input");
+  ["input", "keyup", "click", "focusin"].forEach(k => document.addEventListener(k, e => { if (isTagInput(e.target)) tagSync(e.target); }));
+  document.addEventListener("scroll", e => { if (isTagInput(e.target)) tagSync(e.target); }, true);
+  document.addEventListener("selectionchange", () => { if (isTagInput(document.activeElement)) tagSync(document.activeElement); });
   document.addEventListener("input", e => {
     if (e.target.id !== "td-q") return;
     const pos = e.target.selectionStart; todoFilter().q = e.target.value; render();
     const q = document.getElementById("td-q"); if (q) { q.focus(); q.setSelectionRange(pos, pos); }
   });
   document.addEventListener("keydown", e => { if ((e.target.id === "tg-h" || e.target.id === "tg-m") && e.key === "Enter") { e.preventDefault(); A["dur-save"](); } });
+  // Settings › Tags: a name changes when the field is left (Enter leaves it); the last field adds one
+  document.addEventListener("change", e => { const i = e.target; if (!i.matches || !i.matches(".tg-name[data-tag]")) return;
+    const r = tagRename(i.dataset.tag, i.value); if (!r) { i.value = i.dataset.tag; return; } render(); toast(r[1] ? `Merged into “${r[0]}”` : `Renamed to “${r[0]}”`); });
+  document.addEventListener("keydown", e => { const i = e.target; if (e.key !== "Enter" || !i.matches || !i.matches(".tg-name")) return; e.preventDefault();
+    if (i.id !== "tag-new") return i.blur(); const k = tagKey(i.value); if (!k) return;
+    const had = tagFind(k), n = tagEnsure(k); render(); toast(had ? `“${n}” is already a tag` : `Tag “${n}” added`); const f = document.getElementById("tag-new"); f && f.focus(); });
   document.addEventListener("keydown", e => { if (e.target.id === "tm-q" && e.key === "Enter") { e.preventDefault(); if (D.timer.running) e.target.blur(); else tmStart(); } });
 
   // a saved space that is gone means Start; a page that needs a space opens in its own (or the last one)
   if (S.route === "start" || (S.space && !spaceById(S.space))) S.space = null;
   if (!S.space && !/^(start|pin|settings)$/.test(S.route.split("/")[0])) S.space = routeSpace(S.route) || lastSpaceId();
+  // every tag in use is on the list (time tracking and older saves named some without one)
+  tagHolders().forEach(x => { if (x.tags) tagsSet(x, [...new Set(x.tags.map(tagEnsure).filter(Boolean))]); });
   render();
 })();
