@@ -73,8 +73,9 @@
     ftab: "list", // the folder page shows its lists, or (from "…") the folder's timeline
     prefs: { notifications: true, digest: false, autoAssign: true, publicLinks: false },
     chatSeq: 3,
-    study: { deck: null, i: 0, flipped: false, good: 0 }, // flashcard session
-    dkEdit: null, // the card being written on a deck page: its id, or "new:" + deck id
+    study: { deck: null }, // a round of learning a deck: see stBegin
+    dkEdit: null, // the card being changed on a deck page: its id
+    fcNew: null, // the New cards page: { deck, qh, ah (what is written on each side), added (ids of cards made on this visit), edit (a card being changed), keep (the draft meanwhile), from ("deck" when the deck page sent it) }
     practice: null, // current practice round
     dump: { deck: null, text: "", result: null }, // brain dump session
     summary: null, // source shown on the tutor summary page
@@ -621,7 +622,6 @@
   function ibxDated() {
     const out = [], add = (k, x, date, tm) => out.push({ k, x, date, tm, s: tm == null ? null : absMin(date, tm), end: absMin(date, tm == null ? 1440 : tm), ref: k + "|" + x.id });
     D.horizons.forEach(g => { if (g.target) add("goal", g, g.target, g.targetTime ? inputToMin(g.targetTime) : null); });
-    D.decks.forEach(k => { if (k.sr && k.sr.on && k.sr.next) add("review", k, k.sr.next, null); });
     if (modHere("projects")) D.folders.forEach(f => { const p = f.project && projTime(f); if (p && projProgress(f) < 100) add("project", f, iso(p.date), f.project.time ? inputToMin(f.project.time) : null); });
     return out;
   }
@@ -829,9 +829,9 @@
     }
     if (modHere("learn")) {
       const ses = D.decks.flatMap(k => k.sessions.filter(x => x.date >= thisMonday && x.date <= sun)), seen = ses.reduce((s, x) => s + x.total, 0), good = ses.reduce((s, x) => s + x.good, 0);
-      const due = D.decks.filter(k => k.sr && k.sr.on && k.sr.next <= TODAY_ISO);
+      const due = srDue().length; // cards due in spaced repetition
       week += wkSec("Studied", `${seen} ${seen === 1 ? "card" : "cards"}`, ses.length ? `${ses.length} ${ses.length === 1 ? "session" : "sessions"} · ${seen ? Math.round(good / seen * 100) : 0}% known` : "No study sessions yet",
-        due.length ? `<button class="btn sm wk-due" data-a="go:wiki/flashcards/${due[0].id}">${ic("repeat", 13)}${due.length} ${due.length === 1 ? "deck" : "decks"} due for review</button>` : "");
+        due ? `<button class="btn sm wk-due" data-a="go:wiki/flashcards/${SR_ID}">${ic("repeat", 13)}${due} ${due === 1 ? "card" : "cards"} due in spaced repetition</button>` : "");
     }
 
     const spCard = s => { const nf = roots(s.id).length, nt = D.todos.filter(t => !t.done && t.space === s.id).length;
@@ -1180,12 +1180,15 @@
     walk(root); return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   }
   let nbTimer = 0, nbDirty = null;
+  function nbClone(ed) { // the page as it is kept: a block by its data only, "==" as typed (the arrow is only drawn)
+    const c = ed.cloneNode(true); c.querySelectorAll(".nb-w").forEach(w => { w.innerHTML = ""; w.removeAttribute("contenteditable"); });
+    c.querySelectorAll("span.fc-sep").forEach(x => x.replaceWith(x.textContent)); c.normalize(); nbClean(c); return c;
+  }
   function nbSave(ed) {
     clearTimeout(nbTimer); if (nbDirty === ed) nbDirty = null;
+    if (ed.classList.contains("fcn-ed")) return fcnSync(); // a side of a new card: kept with the page, not in a note
     const note = D.notes.find(n => n.id === ed.dataset.nb); if (!note) return;
-    const c = ed.cloneNode(true); c.querySelectorAll(".nb-w").forEach(w => { w.innerHTML = ""; w.removeAttribute("contenteditable"); });
-    c.querySelectorAll("span.fc-sep").forEach(x => x.replaceWith(x.textContent)); c.normalize(); // the arrow is only drawn: the page keeps its "=="
-    nbClean(c); const html = c.innerHTML; if (html === note.html) return;
+    const c = nbClone(ed), html = c.innerHTML; if (html === note.html) return;
     note.html = html; note.body = nbPlain(c); note.updated = "now"; save();
     if (note.learn) learnLive(ed);
   }
@@ -1592,8 +1595,8 @@
   }
   const nbWNear = (w, back) => { let x = w; while ((x = back ? x.previousElementSibling : x.nextElementSibling) && (x.classList.contains("nb-w") || x.tagName === "HR")); return x; };
   function nbWDel(w, back) { // the block goes; the caret moves to the line before (Backspace) or after (Delete); the toast can bring it back
-    const ed = w.closest(".nb[data-nb]"); nbWDrop(); if (!ed) return;
-    nbSave(ed); const snap = JSON.stringify({ notes: D.notes, decks: D.decks });
+    const ed = w.closest(".nb"); nbWDrop(); if (!ed) return;
+    nbSave(ed); const snap = JSON.stringify(Object.assign({ notes: D.notes, decks: D.decks }, ed.classList.contains("fcn-ed") && S.fcNew ? { fcNew: { qh: S.fcNew.qh, ah: S.fcNew.ah } } : {}));
     const li = w.parentNode.tagName === "LI" ? w.parentNode : null;
     if (li) {
       w.remove();
@@ -1726,7 +1729,7 @@
   document.addEventListener("mousedown", e => {
     const t = e.target; if (!t.closest) return;
     if (t.closest(".nb-bar")) return;
-    const wd = t.closest(".nb[data-nb] .nb-w"), fld = wd && t.closest('textarea,input,select,[contenteditable="true"]');
+    const wd = t.closest(".nb .nb-w"), fld = wd && t.closest('textarea,input,select,[contenteditable="true"]');
     if (nbWSel && wd !== nbWSel) nbWDrop();
     if (wd && e.button === 0 && !(fld && wd.contains(fld))) { if (!t.closest("video,audio")) e.preventDefault(); nbWPick(wd); return; }
     if (t.tagName === "LI" && t.parentNode.classList.contains("nb-tasks") && e.offsetX < 24 && t.closest(".nb")) { e.preventDefault(); t.toggleAttribute("data-done"); nbLater(t.closest(".nb")); return; }
@@ -2032,8 +2035,8 @@
     D.decks.forEach(k => { const keep = k.cards.filter(c => !c.note || feeds.get(c.note) === k.id); if (keep.length < k.cards.length) { k.cards = keep; changed = true; } });
     D.notes.forEach(n => {
       const k = fcDeckOf(n); if (!k) return;
-      const old = k.cards.filter(c => c.note === n.id), known = new Map(old.map(c => [c.q, c.known]));
-      const next = fcParse(nbHtmlOf(n)).map(c => Object.assign({}, c, { note: n.id }, known.get(c.q) !== undefined ? { known: known.get(c.q) } : {}));
+      const old = k.cards.filter(c => c.note === n.id), was = new Map(old.map(c => [c.q, c])); // a card keeps whether it is known and when it comes again
+      const next = fcParse(nbHtmlOf(n)).map(c => { const o = was.get(c.q); return Object.assign({}, c, { note: n.id }, o && o.known !== undefined ? { known: o.known } : {}, o && o.rv ? { rv: o.rv } : {}); });
       if (JSON.stringify(old) !== JSON.stringify(next)) {
         const at = k.cards.findIndex(c => c.note === n.id), rest = k.cards.filter(c => c.note !== n.id);
         rest.splice(at < 0 ? rest.length : k.cards.slice(0, at).filter(c => c.note !== n.id).length, 0, ...next);
@@ -2152,78 +2155,137 @@
       { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => A["note-del"](n.id) }]);
   }
 
-  // the list of decks: filter by folder (with its subfolders) and by where the cards come from; kept per browser
-  function deckFilter() {
-    const f = S.deckF = S.deckF || store.get("deckF", {}) || {};
-    if (!f.folder || (f.folder !== "none" && !folder(f.folder))) f.folder = "";
-    if (!["", "notes", "own"].includes(f.src)) f.src = "";
+  const deckNotes = k => D.notes.filter(n => n.learn === k.id);
+  function fcTabs(sr) { // the top of Flashcards: every deck, or spaced repetition with all its decks together
+    const due = srDue().length;
+    return `<div class="seg fc-tabs" role="tablist" aria-label="Flashcards"><button class="${sr ? "" : "on"}" data-a="go:wiki/flashcards" role="tab" aria-selected="${!sr}">${ic("gallery-vertical-end", 14)}Decks</button><button class="${sr ? "on" : ""}" data-a="go:wiki/flashcards/${SR_ID}" role="tab" aria-selected="${sr}">${ic("repeat", 14)}Spaced repetition${due ? `<span class="fc-tab-n">${due}</span>` : ""}</button></div>`;
+  }
+  const fcHead = actions => `<div class="coll-head"><span class="coll-icon">${ic("gallery-vertical-end", 24)}</span><h1>Flashcards</h1><span class="spacer"></span>${actions}</div>`;
+  const srSoon = iso => { const n = isoDiff(TODAY_ISO, iso); return n <= 1 ? "tomorrow" : n < 7 ? "on " + DAYS_LONG[new Date(iso + "T00:00").getDay()] : "on " + fmtShort(iso); };
+  function srWhen(iso) { const n = isoDiff(TODAY_ISO, iso); return n <= 0 ? "Today" : n === 1 ? "Tomorrow" : n < 7 ? DAYS_LONG[new Date(iso + "T00:00").getDay()] : `In ${n}d · ${fmtShort(iso)}`; }
+  function viewSr() { // spaced repetition: what is due today from every deck in it, learned in one round
+    const decks = srDecks().sort((a, b) => a.name.localeCompare(b.name)), top = header("Flashcards", { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) + `<div class="scroll"><div class="coll">${fcHead("")}${fcTabs(true)}`;
+    if (!decks.length) return top + emptyState("repeat", "No decks in spaced repetition yet", "Switch on Spaced repetition for a deck under Decks. Its cards then come here when they are due, all such decks mixed in one round.", `<button class="btn" data-a="go:wiki/flashcards">Go to decks</button>`) + `</div></div>`;
+    const cards = decks.flatMap(k => k.cards), due = cards.filter(stDue), fresh = due.filter(c => !c.rv).length, from = decks.filter(k => k.cards.some(stDue)).length;
+    const next = cards.map(c => c.rv && c.rv.due).filter(d => d && d > TODAY_ISO).sort()[0];
+    const hero = `<div class="sr-hero"><div class="sr-hero-t"><div class="sr-hero-n"><span class="sr-big">${due.length}</span><span>${due.length === 1 ? "card" : "cards"} due today</span></div>
+        <p>${due.length ? [due.length - fresh ? (due.length - fresh) + " to review" : "", fresh ? fresh + " new" : "", `from ${from} ${from === 1 ? "deck" : "decks"}`].filter(Boolean).join(" · ") : next ? "All done for today. The next cards come " + srSoon(next) + "." : "All done for today."}</p></div>
+        <button class="btn primary sr-learn" data-a="sr-learn"${due.length ? "" : " disabled"}>${ic("play", 14)}Learn</button></div>`;
+    const rows = decks.map(k => { const n = k.cards.filter(stDue).length, nx = k.cards.map(c => c.rv && c.rv.due).filter(d => d && d > TODAY_ISO).sort()[0];
+      return `<div class="coll-row c-srd" data-a="go:wiki/flashcards/${k.id}"><span class="coll-name">${ic("gallery-vertical-end", 16, "var(--text-secondary)")}<span>${esc(k.name)}</span></span>
+        <span class="mono${n ? "" : " sr-zero"}">${n}</span><span class="mono">${k.cards.length}</span><span class="sr-when">${nx ? srWhen(nx) : k.cards.length ? "—" : "No cards yet"}</span>
+        <span class="dk-spaced"><button class="ib sm sr-x" data-a="sr-remove:${k.id}" title="Remove from spaced repetition" aria-label="Remove ${esc(k.name)} from spaced repetition">${ic("x", 14)}</button></span></div>`; }).join("");
+    const days = [...Array(7)].map((_, i) => { const iso = addIso(TODAY_ISO, i + 1); return { iso, n: cards.filter(c => c.rv && c.rv.due === iso).length }; }); // the next seven days
+    const week = `<div class="sr-week"><div class="sr-days">${days.map((d, i) => `<div class="sr-day${d.n ? "" : " is-zero"}" title="${d.n} ${d.n === 1 ? "card comes" : "cards come"} again ${i ? "on " + DAYS_LONG[fromIso(d.iso).getDay()] : "tomorrow"}"><span>${i ? DAYS_LONG[fromIso(d.iso).getDay()].slice(0, 3) : "Tomorrow"}</span><b>${d.n}</b></div>`).join("")}</div></div>`;
+    const sev = deckEv(SR_ID), m = srMethod();
+    const set = `<div class="sr-set"><div class="sr-set-row">${ic("calendar-clock", 16)}<div class="sr-set-t"><b>In your calendar</b><span>${sev ? esc(planText(sev)) : "Not scheduled"}</span></div><button class="btn sm" data-a="deck-plan:${SR_ID}">${sev ? "Change" : "Schedule"}</button></div>
+      <div class="sr-set-row">${ic("layers", 16)}<div class="sr-set-t"><b>How you rate a card</b><span>${m === "sr" ? "Forgot, Hard, Good or Easy. The better you knew a card, the longer it waits before it comes back." : "Right or wrong. Right: the card comes back later each time (after 1, 3, 7, 14, 30, then 90 days). Wrong: it starts again."}</span></div>
+        <div class="seg"><button class="${m === "sr" ? "" : "on"}" data-a="sr-method:phase6">Right or wrong</button><button class="${m === "sr" ? "on" : ""}" data-a="sr-method:sr">4 levels</button></div></div></div>`;
+    return top + hero + week + `<div class="coll-table sr-decks"><div class="coll-row c-srd head"><span>Decks in spaced repetition</span><span>Due</span><span>Cards</span><span>Next</span><span></span></div>${rows}</div>${set}</div></div>`;
+  }
+  /* ---------- decks by folder ----------
+     Decks sit in their folders: a folder shows its subfolders (those with decks somewhere inside) and then its own decks, the top
+     level the folders and then the decks without one. A folder, or all of it, is learned in one round with every deck below it. */
+  const FC_ALL = "all"; // a round over every deck
+  const fcHasFolder = k => !!(k.folder && folder(k.folder));
+  const fcDecksIn = fid => { const ids = fid ? new Set(subtreeIds(fid)) : null; return D.decks.filter(k => !ids || ids.has(k.folder)); }; // fid null: every deck
+  const fcGroup = id => id === SR_ID || id === FC_ALL || /^f:/.test(id || ""); // a round over several decks, not one
+  function fcScope(id) { // such a round: its name, its decks, where it comes from and where it is learned
+    if (id === SR_ID) return { id, name: "Spaced repetition", decks: srDecks(), home: "wiki/flashcards/" + SR_ID, route: "wiki/flashcards/" + SR_ID + "/study", back: "spaced repetition" };
+    if (id === FC_ALL) return { id, name: "All decks", decks: fcDecksIn(null), home: "wiki/flashcards", route: "wiki/flashcards/" + FC_ALL + "/study", back: "all decks" };
+    const fid = String(id).slice(2), f = folder(fid); if (!f) return null;
+    return { id, name: f.name, decks: fcDecksIn(fid), home: "wiki/flashcards/folder/" + fid, route: "wiki/flashcards/folder/" + fid + "/study", back: "the folder" };
+  }
+  const fcCards = decks => decks.reduce((n, k) => n + k.cards.length, 0);
+  // besides the text: decks by tag (any of the ones picked) and by their time in the calendar; kept per browser
+  const FC_PLAN = [["", "Any schedule", "calendar"], ["any", "Scheduled", "calendar-check"], ["repeat", "Repeating", "repeat"], ["once", "Once", "calendar-clock"], ["none", "Not scheduled", "calendar-x"]];
+  function fcFilter() {
+    const f = S.fcF = S.fcF || store.get("fcF", {}) || {};
+    f.tags = (Array.isArray(f.tags) ? f.tags : []).filter(n => tagFind(n)); if (!FC_PLAN.some(([k]) => k === f.plan)) f.plan = "";
     return f;
   }
-  const deckFSet = () => { store.set("deckF", { folder: S.deckF.folder, src: S.deckF.src }); render(); };
-  const DECK_SRC = [["", "Any source", "layers"], ["notes", "From notes", "file-text"], ["own", "Made in Flashcards", "pencil"]];
-  const deckNotes = k => D.notes.filter(n => n.learn === k.id);
-  function deckSrc(k) { // where a deck's cards come from, as a short line
-    const ns = deckNotes(k), own = k.cards.filter(c => !c.note).length;
-    if (!ns.length) return own ? `${ic("pencil", 13)}<span>Made here</span>` : `<span class="dk-none">No cards yet</span>`;
-    return `${ic("file-text", 13)}<span>${ns.length === 1 ? esc(ns[0].title || "Untitled") : ns.length + " notes"}${own ? " + own cards" : ""}</span>`;
-  }
-  function viewDecks() {
-    const F = deckFilter(), filtered = !!(F.folder || F.src);
-    const inF = F.folder === "" ? () => true : F.folder === "none" ? k => !k.folder : (ids => k => ids.has(k.folder))(new Set(subtreeIds(F.folder)));
-    const srcOk = k => !F.src || (F.src === "notes") === deckNotes(k).length > 0;
-    const list = D.decks.filter(k => inF(k) && srcOk(k)).sort((a, b) => a.name.localeCompare(b.name));
-    const src = DECK_SRC.find(([k]) => k === F.src), fName = F.folder === "" ? "Folder" : F.folder === "none" ? "No folder" : esc(folderName(F.folder));
-    const bar = D.decks.length ? `<div class="td-bar dk-bar">
-      <button class="tlv-ly ibx-fsel${F.folder ? " on" : ""}" data-a="deck-f-folder" aria-haspopup="menu">${F.folder && F.folder !== "none" ? folderIcon(folder(F.folder), 12) : ic(F.folder ? "folder-x" : "folders", 12)}<span>${fName}</span>${ic("chevron-down", 12)}</button>
-      <button class="tlv-ly${F.src ? " on" : ""}" data-a="deck-f-src" aria-haspopup="menu">${ic(src[2], 12)}<span>${F.src ? src[1] : "Source"}</span>${ic("chevron-down", 12)}</button>
-      ${filtered ? `<button class="btn sm ghost" data-a="deck-f-reset">Clear</button><span class="td-count mono">${list.length} of ${D.decks.length}</span>` : ""}</div>` : "";
-    const rows = list.map(k => `<div class="coll-row c-deck" data-a="go:wiki/flashcards/${k.id}" data-drag="deck:${k.id}" draggable="true">
-        <span class="coll-name">${ic("gallery-vertical-end", 16, "var(--text-secondary)")}<span>${esc(k.name)}</span>${k.starred ? ic("star", 12, "var(--hl)") : ""}</span>
-        <span>${folderChip("deck", k)}</span>
-        <span class="dk-src">${deckSrc(k)}</span>
+  const fcFSet = () => { store.set("fcF", { tags: S.fcF.tags, plan: S.fcF.plan }); render(); };
+  const fcPlanOk = (k, p) => { if (!p) return true; const ev = deckEv(k.id); return p === "none" ? !ev : p === "any" ? !!ev : p === "repeat" ? !!(ev && ev.rrule) : !!(ev && !ev.rrule); };
+  const fcCrumbLink = (route, label) => `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:${route}">${label}</span>`;
+  function viewDecks(fid) {
+    const f = fid ? folder(fid) : null; if (fid && !f) fid = null;
+    if (S.fcQAt !== (fid || "")) { S.fcQ = ""; S.fcQAt = fid || ""; } // the filter belongs to the folder it was typed in
+    const q = (S.fcQ || "").trim().toLowerCase(), hit = s => s.toLowerCase().includes(q);
+    const F = fcFilter(), props = !!(F.tags.length || F.plan), filtering = !!q || props; // tags and a schedule belong to decks, so with them only decks show
+    const deckOk = k => (!q || hit(k.name)) && (!F.tags.length || (k.tags || []).some(n => F.tags.includes(n))) && fcPlanOk(k, F.plan);
+    const here = fcDecksIn(fid), cards = fcCards(here), scope = fid ? "f:" + fid : FC_ALL, path = f ? fpath(fid) : [];
+    // the list: subfolders (those with decks somewhere inside) and then the folder's own decks; on top the decks without a folder come last.
+    // While filtering: every folder and deck anywhere in here that matches, each with where it sits
+    const subs = props ? [] : (q ? descendants(fid) : kids(fid)).map(g => ({ g, decks: fcDecksIn(g.id) })).filter(x => x.decks.length && (!q || hit(x.g.name)));
+    const own = (filtering ? here.filter(deckOk) : D.decks.filter(k => fid ? k.folder === fid : !fcHasFolder(k))).sort((a, b) => a.name.localeCompare(b.name));
+    const where = fidOf => { if (!filtering) return ""; const p = fidOf && folder(fidOf) ? fpath(fidOf).slice(path.length) : []; return p.length ? p.map(x => esc(x.name)).join(" / ") : ""; }; // below the folder in view
+    const mark = s => { if (!q) return esc(s); const i = s.toLowerCase().indexOf(q); return i < 0 ? esc(s) : esc(s.slice(0, i)) + `<mark class="fc-hit">${esc(s.slice(i, i + q.length))}</mark>` + esc(s.slice(i + q.length)); };
+    const plan = FC_PLAN.find(([k]) => k === F.plan), nT = F.tags.length;
+    const filt = `${filtering ? `<button class="btn sm ghost" data-a="fc-f-clear">Clear</button>` : ""}
+      <button class="tlv-ly ibx-fsel${nT ? " on" : ""}" data-a="fc-f-tag" aria-haspopup="menu">${nT === 1 ? `<span class="tg-ld"><span class="dot" style="background:${tagColor(F.tags[0])}"></span></span>` : ic("tag", 12)}<span>${nT === 1 ? esc(F.tags[0]) : nT ? nT + " tags" : "Tags"}</span>${ic("chevron-down", 12)}</button>
+      <button class="tlv-ly ibx-fsel${F.plan ? " on" : ""}" data-a="fc-f-plan" aria-haspopup="menu">${ic(plan[2], 12)}<span>${F.plan ? plan[1] : "Schedule"}</span>${ic("chevron-down", 12)}</button>
+      <label class="fc-search">${ic("search", 14)}<input id="fc-q" placeholder="Filter${fid ? " in " + esc(f.name) : " folders and decks"}" value="${esc(S.fcQ || "")}" autocomplete="off">${S.fcQ ? `<button class="ib sm" data-a="fc-q-clear" title="Clear the filter">${ic("x", 13)}</button>` : ""}</label>`;
+    const hero = here.length ? `<div class="sr-hero fc-hero"><div class="sr-hero-t"><div class="sr-hero-n"><span class="sr-big">${cards}</span><span>${cards === 1 ? "card" : "cards"}</span></div>
+        <p>${fid ? "In " + esc(f.name) + (subs.length ? " and its subfolders" : "") : "In all decks"} · ${here.length} ${here.length === 1 ? "deck" : "decks"}</p></div>
+        <button class="btn primary sr-learn" data-a="fc-learn:${scope}"${cards ? "" : " disabled"} title="Every card from ${fid ? "every deck in here" : "every deck"}, mixed">${ic("play", 14)}Learn</button></div>` : "";
+    const crumb = `<div class="fc-crumb">${[fid ? `<span class="fc-cr" data-a="go:wiki/flashcards">All decks</span>` : `<b>All decks</b>`, ...path.map((p, i) => i < path.length - 1 ? `<span class="fc-cr" data-a="go:wiki/flashcards/folder/${p.id}">${esc(p.name)}</span>` : `<b>${esc(p.name)}</b>`)].join(`<span class="fc-sep">/</span>`)}<span class="spacer"></span>${filt}</div>`;
+    const learnBtn = (a, n) => `<button class="btn sm dk-learn" data-a="${a}"${n ? "" : " disabled"} title="${n ? "All cards, mixed" : "No cards yet"}">${ic("play", 13)}Learn</button>`;
+    const folderRows = subs.map(({ g, decks }) => { const n = fcCards(decks), w = where(g.parent);
+      return `<div class="coll-row c-deck dk-folder" data-a="go:wiki/flashcards/folder/${g.id}" data-drop="${g.id}" title="Open ${esc(g.name)}">
+        <span class="coll-name">${folderIcon(g, 16)}<span>${mark(g.name)}</span><em class="dk-sub">${w ? w + " · " : ""}${decks.length} ${decks.length === 1 ? "deck" : "decks"}</em></span>
+        <span></span>
+        <span class="mono">${n}</span><span></span>${learnBtn("fc-learn:f:" + g.id, n)}<span class="dk-go">${ic("chevron-right", 14)}</span></div>`; }).join("");
+    const deckRows = own.map(k => `<div class="coll-row c-deck" data-a="go:wiki/flashcards/${k.id}" data-drag="deck:${k.id}" draggable="true">
+        <span class="coll-name">${ic("gallery-vertical-end", 16, "var(--text-secondary)")}<span>${mark(k.name)}</span>${k.starred ? ic("star", 12, "var(--hl)") : ""}${where(k.folder) ? `<em class="dk-sub">${where(k.folder)}</em>` : ""}</span>
+        <span class="dk-spaced"><button class="switch sm${k.spaced ? " on" : ""}" data-a="deck-spaced:${k.id}" role="switch" aria-checked="${!!k.spaced}" aria-label="Spaced repetition for ${esc(k.name)}"></button></span>
         <span class="mono">${k.cards.length}</span>
-        <span><button class="chip${!k.sr.on ? " is-empty" : k.sr.next < TODAY_ISO ? " sr-late" : ""}" data-a="deck-sr:${k.id}" title="Last studied ${k.last === "now" ? "just now" : esc(k.last) + " ago"}">${ic("repeat", 12)}${srLabel(k)}</button></span>
+        <span>${planChip(k)}</span>
+        ${learnBtn(`st-start:${k.id}|practice`, k.cards.length)}
         <button class="ib sm" data-a="imenu:deck|${k.id}" title="More">${ic("ellipsis", 14)}</button></div>`).join("");
-    return header("Flashcards", { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) +
-      `<div class="scroll"><div class="coll">
-        <div class="coll-head"><span class="coll-icon">${ic("gallery-vertical-end", 24)}</span><h1>Flashcards</h1><span class="spacer"></span>
-          <button class="btn" data-a="go:wiki/practice">${ic("dumbbell", 14)}Practice</button><button class="btn primary" data-a="deck-new">${ic("plus", 14)}New deck</button></div>
-        ${bar}
-        ${list.length ? `<div class="coll-table"><div class="coll-row c-deck head"><span>Deck</span><span>Folder</span><span>Cards from</span><span>Cards</span><span>Next review</span><span></span></div>${rows}</div>`
-          : filtered ? emptyState("list-filter", "No decks match this filter", "Clear the filter to see all decks.", `<button class="btn" data-a="deck-f-reset">Clear filter</button>`)
+    const head = header(fid ? [fcCrumbLink("wiki/flashcards", "Flashcards"), ...path.slice(0, -1).map(p => fcCrumbLink("wiki/flashcards/folder/" + p.id, esc(p.name))), esc(f.name)].join(` <span class="crumb-sep">›</span> `) : "Flashcards",
+      { lead: fid ? `<button class="ib ph-up" data-a="go:wiki/flashcards${f.parent && folder(f.parent) ? "/folder/" + f.parent : ""}" title="Up one folder">${ic("arrow-left", 16)}</button>` : ic("gallery-vertical-end", 16, "var(--text-secondary)") });
+    return head + `<div class="scroll"><div class="coll">
+        ${fcHead(`<button class="btn primary" data-a="deck-new">${ic("plus", 14)}New deck</button>`)}
+        ${fcTabs(false)}
+        ${hero}
+        ${D.decks.length ? crumb : ""}
+        ${folderRows || deckRows ? `<div class="coll-table"><div class="coll-row c-deck head"><span>${filtering ? `${subs.length + own.length} ${subs.length + own.length === 1 ? "match" : "matches"}${q ? ` for “${esc(S.fcQ.trim())}”` : ""}` : fid ? "In " + esc(f.name) : "Folders and decks"}</span><span>Spaced repetition</span><span>Cards</span><span>Schedule</span><span></span><span></span></div>${folderRows}${deckRows}</div>`
+          : filtering ? emptyState("search", q ? `Nothing matches “${esc(S.fcQ.trim())}”` : "No deck matches", props ? `No deck ${fid ? "in " + esc(f.name) + " " : ""}fits ${q ? "the text and " : ""}the filters.` : `No folder or deck ${fid ? "in " + esc(f.name) + " " : ""}has that in its name.`, `<button class="btn" data-a="fc-f-clear">Clear the filter</button>`)
+          : fid ? emptyState("folder-open", "No decks in this folder", "Make a deck here, or drag one onto this folder in the sidebar.", `<button class="btn" data-a="go:wiki/flashcards">All decks</button><button class="btn primary" data-a="deck-new">New deck</button>`)
           : emptyState("gallery-vertical-end", "No decks yet", "Make a deck here and add cards to it, or switch on Learn note in a note's page settings.", `<button class="btn primary" data-a="deck-new">New deck</button>`)}
       </div></div>`;
   }
   // one deck: its cards; cards made here are written and changed right in the list, cards from a note open the note
   const FC_HOW = `<div class="dk-how"><div class="an-title">${ic("lightbulb", 14)}Two ways to add cards</div>
-    <ol><li><b>Right here:</b> New card, then a front and a back.</li>
+    <ol><li><b>Right here:</b> New cards opens a page to write one card after the other: a front, a back, Enter.</li>
       <li><b>From a note:</b> in the note, open ${ic("settings-2", 13)} Page settings and switch on <b>Learn note</b>, then pick this deck. Every line <code>front == back</code> becomes a card. <code>front ===</code> takes the list below it as the back; <code>front ==</code> at the end of a line takes the next block — text, a list, an image, a file or code.</li></ol></div>`;
   const fcBack = c => c.obj ? `${ic({ image: "image", code: "code", file: "paperclip", math: "sigma", video: "video", audio: "music" }[c.obj] || "box", 13)}<span>${esc(FC_OBJ[c.obj] || "Attachment")}${c.a && c.a !== FC_OBJ[c.obj] ? " · " + esc(c.a.split("\n")[0]) : ""}</span>` : `<span>${esc(c.a.split("\n")[0])}${c.a.includes("\n") ? " …" : ""}</span>`;
   function viewDeck(k) {
-    const notes = deckNotes(k), own = k.cards.filter(c => !c.note).length;
-    const crumb = `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:wiki/flashcards">Flashcards</span> <span class="crumb-sep">›</span> ${esc(k.name)}`;
+    const notes = deckNotes(k), own = k.cards.filter(c => !c.note).length, up = fcHasFolder(k) ? "wiki/flashcards/folder/" + k.folder : "wiki/flashcards"; // back to its folder among the decks
+    const crumb = [fcCrumbLink("wiki/flashcards", "Flashcards"), ...(fcHasFolder(k) ? fpath(k.folder).map(p => fcCrumbLink("wiki/flashcards/folder/" + p.id, esc(p.name))) : []), esc(k.name)].join(` <span class="crumb-sep">›</span> `);
     const form = c => `<div class="dk-form" data-dk-form="${k.id}|${c ? c.id : ""}">
-        <textarea class="input dk-f-q" rows="2" placeholder="Front — the question">${c ? esc(c.q) : ""}</textarea><textarea class="input dk-f-a" rows="3" placeholder="Back — the answer">${c ? esc(c.a) : ""}</textarea>
-        <div class="dk-form-acts"><span class="dk-hint">${kbd(["Enter"])} to the back · ${kbd([MOD, "Enter"])} save · ${kbd(["Esc"])} cancel</span><span class="spacer"></span>${c ? `<button class="btn danger-btn" data-a="dk-del:${k.id}|${c.id}">${ic("trash-2", 14)}Delete</button>` : ""}<button class="btn" data-a="dk-x">Cancel</button><button class="btn primary" data-a="dk-save">${c ? "Save" : "Add card"}</button></div></div>`;
+        <label class="dk-f"><span class="label-mono">Front</span><textarea class="dk-f-in dk-f-q" rows="1" placeholder="The question">${c ? esc(c.q) : ""}</textarea></label>
+        <label class="dk-f"><span class="label-mono">Back</span><textarea class="dk-f-in dk-f-a" rows="1" placeholder="The answer">${c ? esc(c.a) : ""}</textarea></label>
+        <div class="dk-form-acts">${c ? `<button class="btn danger-btn" data-a="dk-del:${k.id}|${c.id}">${ic("trash-2", 14)}Delete</button>` : ""}<span class="spacer"></span><button class="btn" data-a="dk-x">Cancel</button><button class="btn primary" data-a="dk-save">${c ? "Save" : "Add card"}</button></div></div>`;
     const noteName = id => esc(((D.notes.find(n => n.id === id) || {}).title) || "Untitled");
     const rows = k.cards.map((c, i) => !c.note && c.id && S.dkEdit === c.id ? form(c) : `<div class="coll-row c-card" data-a="${c.note ? "go:work/notes/" + c.note : "dk-edit:" + k.id + "|" + i}" title="${c.note ? "Open the note to change this card" : "Edit card"}">
-        <span class="dk-q">${esc(c.q)}</span><span class="dk-a">${fcBack(c)}</span>
+        <span class="dk-q">${c.qobj ? ic(FC_IC[c.qobj] || "box", 13) + " " : ""}${esc(c.q)}</span><span class="dk-a">${fcBack(c)}</span>
         <span class="dk-src">${c.note ? `${ic("file-text", 13)}<span>${noteName(c.note)}</span>` : `${ic("pencil", 13)}<span>Made here</span>`}</span>
         <span class="dk-st${c.known ? " is-known" : ""}">${c.known ? "Known" : "To learn"}</span></div>`).join("");
     const from = [notes.length ? "from " + notes.map(n => `<a href="#" data-a="go:work/notes/${n.id}">${esc(n.title || "Untitled")}</a>`).join(", ") : "", own ? `${own} made here` : ""].filter(Boolean).join(" · ");
-    return header(crumb, { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)"), actions: `${folderChip("deck", k)}<button class="ib" data-a="star:deck|${k.id}" title="${k.starred ? "Unstar" : "Star"}">${ic("star", 16, k.starred ? "var(--hl)" : "")}</button><button class="ib" data-a="imenu:deck|${k.id}" title="More">${ic("ellipsis")}</button>` }) +
+    return header(crumb, { lead: `<button class="ib ph-up" data-a="go:${up}" title="${fcHasFolder(k) ? "Back to " + esc(folderName(k.folder)) : "Back to all decks"}">${ic("arrow-left", 16)}</button>`, actions: `${folderChip("deck", k)}<button class="ib" data-a="star:deck|${k.id}" title="${k.starred ? "Unstar" : "Star"}">${ic("star", 16, k.starred ? "var(--hl)" : "")}</button><button class="ib" data-a="imenu:deck|${k.id}" title="More">${ic("ellipsis")}</button>` }) +
       `<div class="scroll"><div class="coll">
         <div class="coll-head"><span class="coll-icon">${ic("gallery-vertical-end", 24)}</span><h1 class="editable" contenteditable="true" data-edit="deck-name:${k.id}" data-ph="Deck name">${esc(k.name)}</h1><span class="spacer"></span>
-          <button class="chip${!k.sr.on ? " is-empty" : k.sr.next < TODAY_ISO ? " sr-late" : ""}" data-a="deck-sr:${k.id}" title="Review schedule">${ic("repeat", 12)}${srLabel(k)}</button>
-          <button class="btn primary" data-a="study:${k.id}"${k.cards.length ? "" : " disabled"}>${ic("play", 14)}Study</button></div>
+          ${planChip(k)}
+          ${deckStudyBtns(k)}</div>
         <p class="coll-desc">${k.cards.length} ${k.cards.length === 1 ? "card" : "cards"}${from ? " · " + from : ""}</p>
-        <div class="dk-cards-h"><span class="an-title">Cards</span><span class="spacer"></span><button class="btn sm" data-a="dk-new:${k.id}">${ic("plus", 13)}New card</button></div>
-        ${S.dkEdit === "new:" + k.id ? form(null) : ""}
+        <div class="dk-cards-h"><span class="an-title">Cards</span><span class="spacer"></span><button class="btn sm" data-a="fcn-open:${k.id}">${ic("plus", 13)}New cards</button></div>
         ${k.cards.length ? `<div class="coll-table"><div class="coll-row c-card head"><span>Front</span><span>Back</span><span>From</span><span></span></div>${rows}</div>` : FC_HOW}
       </div></div>`;
   }
   function dkFocus() { setTimeout(() => { const t = document.querySelector("[data-dk-form] .dk-f-q"); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }); }
   // the back of a card while studying: text, or what the note had there (a list, an image, code …)
+  const fcFrontHtml = c => c.qhtml ? `<span class="fc-text fc-rich">${nbStatic(c.qhtml)}</span>` : `<span class="fc-text">${esc(c.q)}</span>`;
   const fcBackHtml = c => c.html ? `<span class="fc-text fc-rich">${nbStatic(c.html)}</span>` : `<span class="fc-text">${esc(c.a)}</span>`;
   let fcBin = null, fcBinFor = null; // the bin shown on the card under the pointer, and that card's blocks
   function fcCardEls(el) { // the blocks of the card el belongs to: its front, blank lines and its answer, or one line
@@ -2248,36 +2310,371 @@
     if (!ed.firstElementChild) ed.appendChild(nbP());
     fcMark(ed); nbPh(ed); nbSave(ed); undoToast("Card deleted", snap);
   }
-  function fcAfterRender() { fcBinHide(); root.querySelectorAll(".fc-rich img[data-b]").forEach(im => nbBlobUrl(im.dataset.b).then(u => { if (u) im.src = u; })); }
-  function viewFlashcards(deckId, sub) {
-    if (!deckId) return viewDecks();
+  function fcAfterRender() { fcBinHide(); fcnLoad(); stAfter(); root.querySelectorAll(".fc-rich img[data-b]").forEach(im => nbBlobUrl(im.dataset.b).then(u => { if (u) im.src = u; })); }
+  // New cards: front and back side by side, each a small page like a note ("/" for an image, code, a formula …);
+  // Enter goes to the back, Enter there adds the card and the front is ready for the next one (in a list, Enter makes the next point)
+  const fcnState = k => { if (!S.fcNew || S.fcNew.deck !== k.id) S.fcNew = { deck: k.id, qh: "", ah: "", added: [], edit: null, keep: null, from: null }; return S.fcNew; };
+  const fcnHtml = t => String(t || "").split("\n").map(l => l.trim() ? `<p>${esc(l)}</p>` : "").join(""); // plain text as lines
+  const fcnSideHtml = (c, side) => side === "q" ? c.qhtml || fcnHtml(c.q) : c.html || fcnHtml(c.a);
+  const FC_IC = { image: "image", code: "code", file: "paperclip", math: "sigma", video: "video", audio: "music", bookmark: "link", embed: "globe", "note-link": "file-text", "note-embed": "file-text", "canvas-link": "layout-dashboard", "canvas-embed": "layout-dashboard" };
+  // a block counts once it holds something: an upload box nobody filled is left out
+  const fcnFilled = d => /^(image|video|audio|file|bookmark|embed)$/.test(d.w) ? !!(d.blob || d.src) : d.w === "code" ? !!(d.code || "").trim() : d.w === "math" ? !!(d.tex || "").trim() : /^(note|canvas)-/.test(d.w) ? !!d.id : d.w !== "comment";
+  function fcnSide(html) { // one side as a card keeps it: its text (a block by its label), its html when it is more than plain lines, its first block's kind
+    const box = document.createElement("div"); box.innerHTML = html;
+    box.querySelectorAll(".nb-w").forEach(w => { if (!fcnFilled(w.dataset)) w.remove(); });
+    const blank = x => x && x.tagName === "P" && !x.textContent.trim(); // empty lines at either end go
+    while (blank(box.lastElementChild)) box.lastElementChild.remove(); while (blank(box.firstElementChild)) box.firstElementChild.remove();
+    const w = box.querySelector(".nb-w");
+    const plain = !box.querySelector(".nb-w,ul,ol,h2,h3,h4,blockquote,hr,.nb-callout,b,i,s,u,em,strong,code,mark,span,a") && [...box.children].every(x => x.tagName === "P");
+    const lab = box.cloneNode(true);
+    lab.querySelectorAll(".nb-w").forEach(x => { const l = fcObjLabel(x.dataset); if (x.parentNode.tagName === "LI") x.replaceWith(" (" + l + ")"); else { const p = document.createElement("p"); p.textContent = l; x.replaceWith(p); } });
+    lab.querySelectorAll("br").forEach(b => b.replaceWith("\n"));
+    return { text: nbPlain(lab).trim(), html: plain ? "" : box.innerHTML, obj: w ? w.dataset.w : "" };
+  }
+  function viewNewCards(k) {
+    const F = fcnState(k); let ed = F.edit && k.cards.find(x => x.id === F.edit); if (F.edit && !ed) { fcnStopEdit(); ed = null; }
+    const added = F.added.map(id => k.cards.find(x => x.id === id)).filter(Boolean).reverse();
+    const side = (t, o) => `${o ? ic(FC_IC[o] || "box", 13) : ""}<span>${esc(t)}</span>`;
+    const row = (x, i) => `<div class="fcn-row${F.edit === x.id ? " is-ed" : ""}${i === 0 && F.fresh === x.id ? " is-new" : ""}" data-a="fcn-edit:${x.id}" title="Change this card">
+        <span class="fcn-q">${side(x.q, x.qobj)}</span><span class="fcn-a">${side(x.a, x.obj)}</span><button class="ib sm" data-a="fcn-del:${x.id}" title="Delete card">${ic("trash-2", 13)}</button></div>`;
+    const n = k.cards.length;
+    return `<div class="fcn" data-fcn="${k.id}">
+      <div class="fcn-top"><button class="btn ghost" data-a="fcn-done" title="Back to the deck">${ic("arrow-left", 14)}${esc(k.name)}</button><span class="spacer"></span>
+        <span class="fcn-count"><b>${n}</b> ${n === 1 ? "card" : "cards"} in the deck${added.length ? ` · <b>${added.length}</b> new` : ""}</span>
+        <button class="btn primary" data-a="fcn-done">Done</button></div>
+      <div class="scroll"><div class="fcn-body doc">
+        <h1 class="fcn-title">${ed ? "Change card" : "New cards"}</h1>
+        <div class="fcn-pair">
+          <div class="fcn-f"><span class="label-mono">Front</span><div class="nb fcn-ed fcn-q-in" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true" aria-label="Front"></div><span class="fcn-dup" hidden>${ic("copy", 12)}This deck has a card with this front already</span></div>
+          <div class="fcn-f"><span class="label-mono">Back</span><div class="nb fcn-ed fcn-a-in" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true" aria-label="Back"></div></div>
+        </div>
+        <div class="fcn-acts"><span class="spacer"></span>${ed ? `<button class="btn danger-btn" data-a="fcn-del:${ed.id}">${ic("trash-2", 14)}Delete</button><button class="btn" data-a="fcn-cancel">Cancel</button>` : ""}<button class="btn primary" data-a="fcn-add">${ed ? "Save card" : `${ic("plus", 14)}Add card`}</button></div>
+        ${added.length ? `<div class="fcn-list"><div class="an-title">Added now</div>${added.map(row).join("")}</div>` : ""}
+      </div></div></div>`;
+  }
+  const fcnDeck = () => { const box = document.querySelector("[data-fcn]"); return box && D.decks.find(k => k.id === box.dataset.fcn); };
+  function fcnFocus(back) { // at once, so the next key already lands in the side it is meant for
+    const ed = document.querySelector(back ? ".fcn-a-in" : ".fcn-q-in"); if (!ed) return;
+    if (!ed.lastElementChild || ed.lastElementChild.classList.contains("nb-w")) ed.appendChild(nbP());
+    ed.focus({ preventScroll: true }); nbCaret(ed.lastElementChild, "end"); nbPh(ed);
+  }
+  function fcnDup() { // a front the deck has already is pointed out
+    const k = fcnDeck(), d = document.querySelector(".fcn-dup"), q = document.querySelector(".fcn-q-in"); if (!k || !d || !q || !S.fcNew) return;
+    const v = q.innerText.trim().toLowerCase(); d.hidden = !v || !k.cards.some(x => x.id !== S.fcNew.edit && x.q.trim().toLowerCase() === v);
+  }
+  const fcnEdHtml = ed => { const c = nbClone(ed); return c.textContent.trim() || c.querySelector(".nb-w,hr") ? c.innerHTML : ""; };
+  function fcnSync() { // what is written stays when the page is drawn again
+    const F = S.fcNew, q = document.querySelector(".fcn-q-in"), a = document.querySelector(".fcn-a-in"); if (!F) return;
+    if (q) F.qh = fcnEdHtml(q); if (a) F.ah = fcnEdHtml(a); fcnDup();
+  }
+  const fcnTake = () => { nbFlush(); fcnSync(); }; // before the fields change under the editors: nothing waiting is written over them later
+  function fcnLoad() { // after drawing: both sides back in their editors
+    const q = root.querySelector(".fcn-q-in"), a = root.querySelector(".fcn-a-in"); if (!q || !a || !S.fcNew) return;
+    nbLoad(q, S.fcNew.qh || ""); nbLoad(a, S.fcNew.ah || ""); nbPh(q); nbPh(a); fcnDup();
+    if (!document.activeElement || document.activeElement === document.body) fcnFocus(!!S.fcNew.qh && !S.fcNew.ah);
+  }
+  function fcnStopEdit() { const F = S.fcNew; F.edit = null; F.from = null; Object.assign(F, F.keep || { qh: "", ah: "" }); F.keep = null; }
+  function fcnEditCard(k, c) { // a card with blocks is changed on this page, which goes back to the deck after
+    const F = fcnState(k); if (F.edit) fcnStopEdit();
+    F.keep = { qh: F.qh, ah: F.ah }; F.edit = c.id; F.from = "deck"; F.added = []; F.fresh = null; F.qh = fcnSideHtml(c, "q"); F.ah = fcnSideHtml(c, "a");
+    S.dkEdit = null; go("wiki/flashcards/" + k.id + "/new");
+  }
+  function fcnAdd(leaving) { // adds the card (or saves the one being changed); true when something was kept
+    const k = fcnDeck(), F = S.fcNew; if (!k || !F) return false;
+    fcnTake();
+    const Q = fcnSide(F.qh), B = fcnSide(F.ah), hasQ = !!(Q.text || Q.obj), hasA = !!(B.text || B.obj);
+    if (!hasQ || !hasA) { if (leaving || (!hasQ && !hasA)) return false; toast(hasQ ? "Add the back of the card" : "Add the front of the card"); fcnFocus(hasQ); return false; }
+    const put = x => {
+      x.q = Q.text || FC_OBJ[Q.obj] || "Card"; x.a = B.text || FC_OBJ[B.obj] || "";
+      if (Q.html) x.qhtml = Q.html; else delete x.qhtml; if (B.html) x.html = B.html; else delete x.html;
+      if (B.obj) x.obj = B.obj; else delete x.obj; if (Q.obj) x.qobj = Q.obj; else delete x.qobj;
+    };
+    if (F.edit) {
+      const x = k.cards.find(y => y.id === F.edit); if (x) put(x);
+      const back = F.from === "deck"; fcnStopEdit();
+      if (back) { if (!leaving) { go("wiki/flashcards/" + k.id); toast("Card saved"); } return true; }
+    } else { const x = { id: uid("c") }; put(x); k.cards.push(x); F.added.push(x.id); F.fresh = x.id; F.qh = F.ah = ""; }
+    if (!leaving) { render(); fcnFocus(); }
+    return true;
+  }
+  // "front == back" or "front<Tab>back" in a line
+  const fcnSplit = l => { let q, a; const t = l.indexOf("\t"); if (t > 0) { q = l.slice(0, t); a = l.slice(t + 1); } else { const x = FC_SEP.exec(l); if (!x) return null; const at = x.index + x[1].length; q = l.slice(0, at); a = l.slice(at + x[2].length); } q = q.trim(); a = a.trim(); return q && a ? { q, a } : null; };
+  document.addEventListener("paste", e => { // lines pasted into the front: one card each (before the page's own paste, which would put them in as text)
+    const t = e.target, qEd = t.closest && t.closest(".fcn-q-in"), cd = e.clipboardData; if (!qEd || t.closest(".nb-w") || !S.fcNew || S.fcNew.edit || !cd || cd.files.length) return;
+    const lines = (cd.getData("text/plain") || "").replace(/\r\n?/g, "\n").split("\n").map(l => l.trim()).filter(Boolean);
+    const pairs = lines.map(fcnSplit).filter(Boolean), k = fcnDeck(); if (!k) return;
+    if (lines.length === 1 && pairs.length === 1) { // one card: its two sides in the fields, to look at before Enter
+      if (qEd.textContent.trim() || qEd.querySelector(".nb-w")) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      nbLoad(qEd, fcnHtml(pairs[0].q)); nbLoad(document.querySelector(".fcn-a-in"), fcnHtml(pairs[0].a)); fcnSync(); fcnFocus(true); return;
+    }
+    if (pairs.length < 2) return; // text without "==" goes in as text
+    e.preventDefault(); e.stopImmediatePropagation(); fcnTake();
+    const snap = JSON.stringify({ decks: D.decks });
+    pairs.forEach(p => { const x = { id: uid("c"), q: p.q, a: p.a }; k.cards.push(x); S.fcNew.added.push(x.id); });
+    S.fcNew.fresh = null; render(); fcnFocus();
+    const skip = lines.length - pairs.length; undoToast(`${pairs.length} cards added${skip ? ` · ${skip} ${skip === 1 ? "line" : "lines"} without == or a tab left out` : ""}`, snap);
+  }, true);
+  document.addEventListener("input", e => { if (e.target.closest && e.target.closest(".fcn-ed")) fcnSync(); });
+  document.addEventListener("keydown", e => { // keys on the page, before the editor's own: Enter to the back, Enter there adds, Esc leaves (or stops changing a card)
+    const box = document.querySelector("[data-fcn]"); if (!box || e.isComposing || e.defaultPrevented || !S.fcNew) return; // a menu that took the key (the "/" menu on Enter) keeps it
+    if (nbWSel || nbSlOn() || document.querySelector(".menu") || (nbBarEl && nbBarEl.classList.contains("on") && e.key === "Escape")) return; // a picked block, the "/" menu, the format bar: theirs
+    const t = e.target, ed = t.closest && t.closest(".fcn-ed"), inAtom = !!ed && t !== ed; // a field in a block (code, a formula, a caption) keeps its keys
+    if (e.key === "Escape") {
+      if (inAtom || (t !== document.body && !box.contains(t))) return;
+      e.preventDefault(); e.stopImmediatePropagation(); if (ed) ed.blur(); A[S.fcNew.edit ? "fcn-cancel" : "fcn-done"](); return;
+    }
+    if (e.key !== "Enter" || !ed || e.shiftKey || e.altKey) return;
+    if (e.metaKey || e.ctrlKey) { e.preventDefault(); e.stopImmediatePropagation(); fcnAdd(); return; }
+    if (inAtom) return;
+    const l = nbLineOf(ed, getSelection().anchorNode); if (l && l.closest("li,.nb-callout")) return; // in a list, Enter makes the next point
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (ed.classList.contains("fcn-a-in")) fcnAdd();
+    else if (ed.textContent.trim() || ed.querySelector(".nb-w")) fcnFocus(true);
+  }, true);
+  /* ---------- learning a deck ----------
+     A round takes the cards shuffled (cards you got wrong last time a little nearer the front). You may type an answer, Enter turns
+     the card. A wrong card comes again after about 8 others, until it is right once; the first answer is the one that counts.
+     "Learn" takes the cards that are due and moves each in its plan (Phase 6, or spaced repetition like Anki); "Practice" takes
+     them all and leaves the plan as it is. With "Type out" on the app checks the answer itself, and a wrong one is typed out before
+     the next card; with it off you rate yourself. */
+  const P6 = [1, 3, 7, 14, 30, 90]; // Phase 6: days until a card comes again once it was right 1, 2 … 6 times in a row
+  const stKey = c => c.id || (c.note || "") + "\u0001" + c.q; // cards from a note have no id: their note and front tell them apart
+  const stDue = c => !c.rv || !c.rv.due || c.rv.due <= TODAY_ISO;
+  const srMethod = () => (D.srPrefs && D.srPrefs.method) || "phase6"; // how cards come again, the same for all of spaced repetition
+  const stMethod = () => S.study.mode === "learn" ? srMethod() : "phase6"; // practice, and every normal deck, is only right or wrong
+  const deckEv = id => D.events.find(e => e.deck === id); // when a deck (SR_ID: spaced repetition) is in the calendar
+  const stPrefs = () => D.studyPrefs || (D.studyPrefs = { typeOut: false });
+  const stCard = (k, key) => k.cards.find(c => stKey(c) === key);
+  const SR_ID = "sr"; // wiki/flashcards/sr: every deck that is in spaced repetition, learned together
+  const ST_SEP = "\u0002"; // a key in a round is the deck's id, this sign, then the card's key
+  const stRef = key => { const i = key ? key.indexOf(ST_SEP) : -1, k = i < 0 ? null : find("deck", key.slice(0, i)); return { k, c: k ? stCard(k, key.slice(i + 1)) : null }; };
+  const srDecks = () => D.decks.filter(k => k.spaced);
+  const srDue = () => srDecks().flatMap(k => k.cards.filter(stDue));
+  // what a grade does to a card's plan. Phase 6: 1 wrong, 2 right. Spaced repetition: 1 forgot, 2 hard, 3 good, 4 easy
+  function srPlan(c, grade, method) {
+    const r = Object.assign({ box: 0, ivl: 0, ease: 2.5, reps: 0, lapses: 0 }, c.rv);
+    if (method === "phase6") { if (grade > 1) { r.box = Math.min(6, r.box + 1); r.ivl = P6[r.box - 1]; } else { r.box = 0; r.ivl = 1; } }
+    else if (grade === 1) { r.lapses++; r.ease = Math.max(1.3, r.ease - .2); r.ivl = 1; } // again today in the round, then tomorrow
+    else {
+      if (!r.reps || !r.ivl) r.ivl = grade === 2 ? 1 : grade === 3 ? 2 : 4; // a new card
+      else { const h = Math.max(r.ivl + 1, Math.round(r.ivl * 1.2)), g = Math.max(h + 1, Math.round(r.ivl * r.ease)); r.ivl = grade === 2 ? h : grade === 3 ? g : Math.max(g + 1, Math.round(r.ivl * r.ease * 1.3)); }
+      if (grade === 2) r.ease = Math.max(1.3, r.ease - .15); if (grade === 4) r.ease += .15;
+      r.reps++;
+    }
+    r.due = addIso(TODAY_ISO, r.ivl); return r;
+  }
+  const fmtIvl = n => n < 30 ? n + "d" : n < 365 ? Math.round(n / 30) + "mo" : (n / 365).toFixed(n < 730 ? 1 : 0).replace(/\.0$/, "") + "y";
+
+  // answers side by side: the same words green on both sides, a word with a small slip ("mout" for "mouth") dashed; filler words stay plain
+  const ST_STOP = new Set(("der die das den dem des ein eine einer eines einem einen und oder aber als wie so zu zum zur im in an am auf aus bei mit nach von vor für über unter um durch "
+    + "ist sind war waren wird werden hat haben es er sie wir ihr ich du man sich nicht auch noch nur dass da was "
+    + "the a an and or but of to in on at by for with from as is are was were be been it its this that these those not so do does did has have had will can than then there they").split(" "));
+  const stNorm = s => String(s || "").toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, " ").trim(); // case and punctuation do not count
+  const stWords = s => stNorm(s).split(" ").filter(Boolean);
+  function stLev(a, b) { // how many letters to change to turn a into b
+    if (a === b) return 0; if (!a.length || !b.length) return a.length || b.length;
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) { const cur = [i]; for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+    return prev[b.length];
+  }
+  // a small slip: one letter in a word, two in a long one; numbers and very short words must match
+  const stNear = (a, b) => a === b || (!/\d/.test(a + b) && Math.min(a.length, b.length) >= 3 && stLev(a, b) <= (Math.max(a.length, b.length) >= 8 ? 2 : 1));
+  function stMatch(typed, sol) { // the words both share: Map word → "ok" (the same) or "near" (a small slip), for each side
+    const tw = [...new Set(stWords(typed))].filter(w => !ST_STOP.has(w)), sw = [...new Set(stWords(sol))].filter(w => !ST_STOP.has(w)), t = new Map(), s = new Map();
+    tw.forEach(a => { if (sw.includes(a)) { t.set(a, "ok"); s.set(a, "ok"); } });
+    tw.forEach(a => { if (t.has(a)) return; const b = sw.find(x => !s.has(x) && stNear(a, x)); if (b) { t.set(a, "near"); s.set(b, "near"); } });
+    return { t, s, sw };
+  }
+  // right: the same answer, every word that matters of the solution (a small slip allowed), or the whole answer with a small slip
+  function stRight(typed, sol) {
+    const a = stNorm(typed), b = stNorm(sol); if (!a) return false; if (a === b) return true;
+    const m = stMatch(typed, sol); if (m.sw.length && m.sw.every(w => m.s.has(w))) return true;
+    return Math.max(a.length, b.length) >= 4 && stLev(a, b) <= Math.floor(Math.max(a.length, b.length) * .15);
+  }
+  const stTypeable = c => !c.obj && !!stNorm(c.a); // a picture, a formula, a file is not typed: those cards are rated by hand
+  const stCopyState = (v, sol) => { const a = stNorm(v), b = stNorm(sol); return !a ? "" : a === b ? "is-ok" : b.startsWith(a) ? "" : "is-bad"; };
+  const stMarked = (text, m) => String(text || "").replace(/[\p{L}\p{N}]+|[^\p{L}\p{N}]+/gu, x => { const k = m && m.get(x.toLowerCase()); return k ? `<mark class="st-${k}">${esc(x)}</mark>` : esc(x); });
+  function stMarkNodes(root, m) { // the same marking inside a back with a list, pictures, code …
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), ns = []; while (w.nextNode()) ns.push(w.currentNode);
+    ns.forEach(n => { const p = n.parentNode; if (p && p.closest && p.closest("pre,code")) return; const h = stMarked(n.data, m); if (h === esc(n.data)) return; const s = document.createElement("span"); s.innerHTML = h; n.replaceWith(...s.childNodes); });
+  }
+  // cards in a card: a point "front == back" on a back is a small card of its own, closed until it is turned (only the big card is rated)
+  function stMinis(root, open) {
+    let i = 0;
+    root.querySelectorAll("li").forEach(li => {
+      const own = [...li.childNodes].filter(n => !/^(UL|OL)$/.test(n.nodeName)), sub = [...li.children].find(c => /^(UL|OL)$/.test(c.tagName));
+      const text = own.map(n => n.textContent).join(""), x = FC_SEP.exec(text); if (!x) return;
+      const at = x.index + x[1].length, q = text.slice(0, at).trim(), a = text.slice(at + x[2].length).trim(); if (!q || (!a && !sub)) return;
+      const n = i++, m = document.createElement("span"); m.className = "st-mini" + (open.includes(n) ? " open" : ""); m.dataset.a = "st-mini:" + n; m.title = "Turn  Space";
+      m.innerHTML = `<span class="st-mini-q">${esc(q)}</span><span class="st-mini-a">${esc(a)}</span>`;
+      if (!a && sub) m.querySelector(".st-mini-a").appendChild(sub);
+      own.forEach(nd => nd.remove()); li.prepend(m); li.classList.add("has-mini");
+    });
+  }
+
+  function stBegin(scope, mode) { // scope: a deck, or a round over several (SR_ID, FC_ALL, "f:" + a folder); mode: "learn" (the cards that are due) or "practice" (all of them)
+    const g = typeof scope === "string" ? fcScope(scope) : null, decks = g ? g.decks : typeof scope === "string" ? [] : [scope];
+    const pool = decks.flatMap(k => (mode === "learn" ? k.cards.filter(stDue) : k.cards).map(c => ({ key: k.id + ST_SEP + stKey(c), r: c.known === false ? Math.random() * .5 : Math.random() })));
+    const keys = [...new Set(pool.sort((a, b) => a.r - b.r).map(x => x.key))];
+    S.study = { deck: typeof scope === "string" ? scope : scope.id, mode, cur: keys[0] || null, queue: keys.slice(1), total: keys.length, done: 0, good: 0, first: {}, per: {}, phase: "ask", typed: "", copy: "", open: [], left: false, started: Date.now() };
+  }
+  function stNext(grade) { // the card is answered: a wrong one goes back about 8 cards on, a right one is done for this round
+    const st = S.study, key = st.cur, { k, c } = stRef(key);
+    if (c && !(key in st.first)) {
+      const p = st.per[k.id] || (st.per[k.id] = { good: 0, total: 0 }); st.first[key] = grade; p.total++;
+      if (grade > 1) { st.good++; p.good++; } c.known = grade > 1; if (st.mode === "learn") c.rv = srPlan(c, grade, srMethod());
+    }
+    if (c && grade === 1) st.queue.splice(Math.min(8, st.queue.length), 0, key); else st.done++;
+    if (k) k.last = "now";
+    Object.assign(st, { cur: st.queue.shift() || null, phase: "ask", typed: "", copy: "", open: [], left: false });
+    if (!st.cur) stFinish();
+    render();
+  }
+  function stFinish() { // the round is logged for each deck in it
+    const st = S.study, ids = Object.keys(st.per), all = ids.reduce((n, id) => n + st.per[id].total, 0) || 1, min = Math.max(1, Math.round((Date.now() - st.started) / 1000)) / 60;
+    const g = fcGroup(st.deck) ? fcScope(st.deck) : null, one = g ? null : find("deck", st.deck);
+    if (st.total && (g || one)) logLearning("study", (g || one).name, st.good, st.total);
+    ids.forEach(id => { const k = find("deck", id), p = st.per[id]; if (!k) return;
+      k.sessions.push({ date: TODAY_ISO, good: p.good, total: p.total });
+      D.timeLog.push({ id: uid("tm"), date: TODAY_ISO, min: min * p.total / all, deck: k.id }); // the time of the round, shared by the cards of each deck
+    });
+  }
+  function deckStudyBtns(k) { // a normal deck is learned whole; a deck in spaced repetition also has its due cards
+    if (!k.spaced) return `<button class="btn primary" data-a="st-start:${k.id}|practice"${k.cards.length ? "" : " disabled"} title="All cards, mixed">${ic("play", 14)}Learn</button>`;
+    const due = k.cards.filter(stDue).length, nx = k.cards.map(c => c.rv && c.rv.due).filter(Boolean).sort()[0];
+    return `<button class="btn" data-a="st-start:${k.id}|practice"${k.cards.length ? "" : " disabled"} title="All cards, mixed; when they come again stays as it is">${ic("shuffle", 14)}Practice</button>`
+      + `<button class="btn primary" data-a="st-start:${k.id}|learn"${due ? "" : " disabled"} title="${due ? "The cards that are due" : nx ? "Nothing is due until " + fmtShort(nx) : "No cards yet"}">${ic("play", 14)}Learn${due ? `<span class="st-due">${due}</span>` : ""}</button>`;
+  }
+  function viewStudy(scope) {
+    const st = S.study, P = stPrefs(), learn = st.mode === "learn", g = typeof scope === "string" ? fcScope(scope) : null, isSr = scope === SR_ID;
+    if (typeof scope === "string" && !g) return header("Flashcards", { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) + emptyState("folder-x", "Folder not found", "It may have been moved to the trash.", `<button class="btn" data-a="go:wiki/flashcards">All decks</button>`);
+    const plain = g ? !isSr : !scope.spaced; // plain: learned whole (a normal deck, a folder, every deck)
+    while (st.cur && !stRef(st.cur).c) { st.done++; st.cur = st.queue.shift() || null; if (!st.cur) stFinish(); } // a card that went (its note changed)
+    const home = g ? g.home : "wiki/flashcards/" + scope.id, homeName = esc(g ? g.name : scope.name);
+    const crumb = `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:wiki/flashcards">Flashcards</span> <span class="crumb-sep">›</span> <span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:${home}">${homeName}</span> <span class="crumb-sep">›</span> ${learn || plain ? "Learn" : "Practice"}`;
+    const lead = `<button class="ib ph-up" data-a="go:${home}" title="Back to ${g ? g.back : "the deck"}">${ic("arrow-left", 16)}</button>`;
+    const left = st.total - st.done, bar = `<div class="study-bar"><span style="width:${st.total ? st.done / st.total * 100 : 100}%"></span></div>`;
+    if (!st.cur) {
+      const next = (g ? g.decks : [scope]).flatMap(k => k.cards).map(c => c.rv && c.rv.due).filter(d => d && d > TODAY_ISO).sort()[0];
+      const what = st.total ? `You knew ${st.good} of ${st.total} ${st.total === 1 ? "card" : "cards"} at the first try.` : "No cards were due.";
+      return header(crumb, { lead }) + bar + `<div class="empty">${ic("trophy", 44)}<h3>${learn ? "Done for now" : "Round finished"}</h3><p>${what}</p>
+        ${plain ? "" : `<p class="sr-next">${ic("repeat", 14)}${learn ? next ? "The next cards come again " + fmtShort(next) : "" : "Practice leaves the plan as it is"}</p>`}
+        <div class="acts">${isSr ? `<button class="btn primary" data-a="go:${home}">Back to spaced repetition</button>`
+          : g ? `<button class="btn" data-a="go:${home}">Back to ${g.back}</button><button class="btn primary" data-a="fc-learn:${scope}">${ic("rotate-ccw", 14)}Learn again</button>`
+          : `<button class="btn" data-a="go:${home}">Back to the deck</button><button class="btn primary" data-a="st-start:${scope.id}|practice">${ic("rotate-ccw", 14)}${plain ? "Learn again" : "Practice all"}</button>`}</div></div>`;
+    }
+    const { k, c: card } = stRef(st.cur), method = stMethod(), sol = card.a || "", typeable = stTypeable(card), typed = st.typed.trim(), shown = st.phase === "shown";
+    const auto = P.typeOut && typeable, right = !!typed && typeable && stRight(typed, sol), m = typed ? stMatch(typed, sol) : null, plan = learn && !(st.cur in st.first);
+    const solHtml = () => {
+      if (!card.html) return `<div class="st-text">${m ? stMarked(sol, m.s) : esc(sol)}</div>`;
+      const t = document.createElement("template"); t.innerHTML = nbStatic(card.html); stMinis(t.content, st.open); if (m) stMarkNodes(t.content, m.s);
+      const d = document.createElement("div"); d.appendChild(t.content); return `<div class="fc-rich st-rich">${d.innerHTML}</div>`;
+    };
+    const copy = req => `<textarea class="st-in st-copy${req ? " is-req" : ""} ${stCopyState(st.copy, sol)}" rows="1" spellcheck="false" placeholder="${req ? "Type the answer out to go on" : "Type it out to remember it (optional)"}">${esc(st.copy)}</textarea>`;
+    const rateBtns = () => method === "sr"
+      ? [[1, "Forgot"], [2, "Hard"], [3, "Good"], [4, "Easy"]].map(([n, l]) => `<button class="btn st-rate${n === 3 ? " primary" : ""}" data-a="st-rate:${n}"${plan ? ` title="${n === 1 ? "Again soon" : "Comes again in " + fmtIvl(srPlan(card, n, "sr").ivl)}"` : ""}>${l}</button>`).join("")
+      : `<button class="btn st-rate" data-a="st-rate:1"${plan ? ' title="Again soon"' : ""}>${ic("x", 14)}Wrong</button><button class="btn primary st-rate" data-a="st-rate:2"${plan ? ` title="Comes again in ${fmtIvl(srPlan(card, 2, "phase6").ivl)}"` : ""}>${ic("check", 14)}Right</button>`;
+    let tail = "", acts = "";
+    if (shown) {
+      if (auto && right) { tail = `<div class="st-verdict ok">${ic("circle-check", 16)}Correct!</div>`; acts = `<button class="btn primary" data-a="st-go">Next card</button>`; }
+      else if (auto) { tail = `<div class="st-verdict bad">${ic("circle-x", 16)}${typed ? "Not quite" : "No answer"}</div>${copy(true)}`; acts = `<button class="btn primary" data-a="st-go"${stCopyState(st.copy, sol) === "is-ok" ? "" : " disabled"}>Next card</button>`; }
+      else { if (typeable && !right) tail = copy(false); else if (P.typeOut) tail = `<div class="st-verdict">${ic("hand", 16)}This answer isn’t text: rate it yourself</div>`; acts = rateBtns(); }
+    }
+    const back = !shown ? "" : `<div class="st-back">${typed
+      ? `<div class="st-cmp"><div class="st-col"><span class="label-mono">Your answer</span><div class="st-text">${stMarked(st.typed, m.t)}</div></div><div class="st-col"><span class="label-mono">Solution</span>${solHtml()}</div></div>`
+      : `<div class="st-col"><span class="label-mono">Solution</span>${solHtml()}</div>`}${tail}</div>`;
+    const ask = shown ? "" : `<div class="st-ans"><textarea class="st-in st-ans-in" rows="1" placeholder="Your answer (optional)">${esc(st.typed)}</textarea><button class="btn" data-a="st-flip">Turn</button></div>`;
+    return header(crumb, { lead }) + bar + `<div class="scroll"><div class="study st" data-st="${st.deck}">
+      <div class="st-top"><button class="st-tg" data-a="st-type" role="switch" aria-checked="${!!P.typeOut}" title="On: the app checks your answer, and a wrong one is typed out before the next card. Off: you rate yourself">${ic("keyboard", 14)}Type out<span class="switch sm${P.typeOut ? " on" : ""}"></span></button>
+        <span class="spacer"></span><span class="st-left"><b>${left}</b> ${left === 1 ? "card" : "cards"} left</span></div>
+      <div class="st-card${shown ? " is-shown" : ""}"><div class="st-q"${shown ? "" : ` data-a="st-flip" title="Turn  Enter"`}><span class="label-mono">${g ? esc(k.name) + " · " : ""}Question</span>${fcFrontHtml(card)}</div>${ask}${back}</div>
+      ${acts ? `<div class="st-acts">${acts}</div>` : ""}</div></div>`;
+  }
+  const stTake = () => { const st = S.study, a = document.querySelector(".st-ans-in"), c = document.querySelector(".st-copy"); if (a) st.typed = a.value; if (c) st.copy = c.value; };
+  function stAfter() { // after drawing: the answer field before turning, the field to type out after
+    if (!document.querySelector("[data-st]")) return; const a = document.activeElement; if (a && a !== document.body && a.isConnected) return;
+    const f = document.querySelector(".st-ans-in") || document.querySelector(".st-copy.is-req") || (!S.study.left && document.querySelector(".st-copy"));
+    if (f) { f.focus({ preventScroll: true }); f.setSelectionRange(f.value.length, f.value.length); }
+  }
+  document.addEventListener("input", e => { // what is typed stays when the page is drawn again; typing out shows at once red (a mistake) or green (all right)
+    const t = e.target, st = S.study; if (!t.classList || !st || !st.cur) return;
+    if (t.classList.contains("st-ans-in")) { st.typed = t.value; return; }
+    if (!t.classList.contains("st-copy")) return;
+    st.copy = t.value; const { c } = stRef(st.cur); if (!c) return;
+    const s = stCopyState(t.value, c.a); t.classList.toggle("is-ok", s === "is-ok"); t.classList.toggle("is-bad", s === "is-bad");
+    const b = document.querySelector('[data-a="st-go"]'); if (b && t.classList.contains("is-req")) b.disabled = s !== "is-ok";
+  });
+  document.addEventListener("keydown", e => { // Enter turns the card and goes on, the arrow keys rate (← wrong, → right), Space turns the small cards on a back
+    const st = S.study; if (!st || !st.cur || !document.querySelector("[data-st]") || e.isComposing || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || menuEl || layer) return;
+    const t = e.target, { k, c } = stRef(st.cur); if (!c) return;
+    const cls = t.classList || { contains: () => false }, inAns = cls.contains("st-ans-in"), inCopy = cls.contains("st-copy"), field = /INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable;
+    if (field && !inAns && !inCopy) return; // another field (the search)
+    const stop = () => { e.preventDefault(); e.stopImmediatePropagation(); };
+    if (st.phase === "ask") { if ((e.key === "Enter" && !e.shiftKey) || (e.key === " " && !field)) { stop(); A["st-flip"](); } return; }
+    const auto = stPrefs().typeOut && stTypeable(c);
+    if (inCopy) {
+      if (e.key === "Enter" && !e.shiftKey) { stop(); if (cls.contains("is-req")) A["st-go"](); else { st.left = true; t.blur(); } }
+      else if (e.key === "Escape" && !cls.contains("is-req")) { stop(); st.left = true; t.blur(); }
+      return;
+    }
+    if (field) return;
+    if (e.key === " ") { stop(); const m = document.querySelector(".st-mini:not(.open)"); if (m) A["st-mini"](m.dataset.a.split(":")[1], m); return; }
+    if (auto) { if (e.key === "Enter" || e.key === "ArrowRight") { stop(); A["st-go"](); } return; }
+    const g = (stMethod() === "sr" ? { ArrowLeft: 1, ArrowDown: 2, ArrowRight: 3, ArrowUp: 4 } : { ArrowLeft: 1, ArrowRight: 2 })[e.key]; if (g) { stop(); A["st-rate"](String(g)); }
+  }, true);
+  function viewFlashcards(deckId, sub, sub2) {
+    if (!deckId) return viewDecks(null);
+    if (deckId === "folder" || deckId === FC_ALL) { // a folder among the decks, or every deck; ".../study" learns all of it
+      const fid = deckId === "folder" ? sub : null, study = deckId === "folder" ? sub2 === "study" : sub === "study", id = fid ? "f:" + fid : FC_ALL;
+      if (!study) return viewDecks(fid);
+      if (S.study.deck !== id || !Array.isArray(S.study.queue)) stBegin(id, "practice");
+      return viewStudy(id);
+    }
+    if (deckId === SR_ID) { if (sub !== "study") return viewSr(); if (S.study.deck !== SR_ID || !Array.isArray(S.study.queue)) stBegin(SR_ID, "learn"); return viewStudy(SR_ID); }
     const deck = D.decks.find(x => x.id === deckId);
     if (!deck) return header("Flashcards", { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) + emptyState("gallery-vertical-end", "Deck not found", "It may have been moved to the trash.", `<button class="btn" data-a="go:wiki/flashcards">All decks</button>`);
+    if (sub === "new") return viewNewCards(deck);
     if (sub !== "study" || !deck.cards.length) return viewDeck(deck);
-    if (S.study.deck !== deck.id) S.study = { deck: deck.id, i: 0, flipped: false, good: 0, started: Date.now() }; // opened from a folder or the sidebar
-    const st = S.study, card = deck.cards[st.i], done = st.i >= deck.cards.length;
-    const crumb = `<span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:wiki/flashcards">Flashcards</span> <span class="crumb-sep">›</span> <span style="color:var(--text-secondary);font-weight:500;cursor:pointer" data-a="go:wiki/flashcards/${deck.id}">${esc(deck.name)}</span> <span class="crumb-sep">›</span> Study`;
-    const bar = `<div class="study-bar"><span style="width:${Math.min(st.i, deck.cards.length) / deck.cards.length * 100}%"></span></div>`;
-    if (done) return header(crumb, { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)") }) + bar +
-      `<div class="empty">${ic("trophy", 44)}<h3>Deck finished</h3><p>You knew ${st.good} of ${deck.cards.length} cards. Cards you missed stay in “To learn”.</p>
-        <p class="sr-next">${ic("repeat", 14)}Next review ${fmtShort(deck.sr.next)} · ${deck.folder ? `on the timeline of <button class="ibx-st" data-a="tl-show:${deck.folder}">${esc(folderName(deck.folder))}</button>` : `<button class="ibx-st" data-a="deck-folder:${deck.id}">add the deck to a folder</button> to see it on a timeline`}</p>
-        <div class="acts"><button class="btn" data-a="study:${deck.id}">${ic("rotate-ccw", 14)}Study again</button><button class="btn primary" data-a="go:wiki/practice/test">Take a test</button></div></div>`;
-    return header(crumb, { lead: ic("gallery-vertical-end", 16, "var(--text-secondary)"), mid: `<span class="mono" style="color:var(--text-tertiary);margin-left:6px">${st.i + 1} / ${deck.cards.length}</span>` }) + bar +
-      `<div class="scroll"><div class="study">
-        <button class="flashcard${st.flipped ? " flipped" : ""}" data-a="flip" title="Flip  Space"><span class="fc-inner">
-          <span class="fc-face fc-front"><span class="label-mono">Question</span><span class="fc-text">${esc(card.q)}</span><span class="fc-hint">Click or press Space to flip</span></span>
-          <span class="fc-face fc-back"><span class="label-mono">Answer</span>${fcBackHtml(card)}</span></span></button>
-        <div class="study-acts${st.flipped ? "" : " hidden"}"><button class="btn" data-a="rate:again">${ic("repeat", 14)}Again ${kbd(["1"])}</button><button class="btn primary" data-a="rate:good">${ic("check", 14)}Knew it ${kbd(["2"])}</button></div>
-      </div></div>`;
+    if (S.study.deck !== deck.id || !Array.isArray(S.study.queue)) stBegin(deck, deck.spaced && deck.cards.some(stDue) ? "learn" : "practice"); // opened from a folder or the sidebar
+    return viewStudy(deck);
   }
-  // review schedule of a deck: "Due today", "In 2d · 15 Oct", "Overdue · 10 Oct" or "Off"
-  const srLabel = k => { if (!k.sr.on) return "Off"; const n = isoDiff(TODAY_ISO, k.sr.next); return n < 0 ? "Overdue · " + fmtShort(k.sr.next) : n === 0 ? "Due today" : n === 1 ? "Tomorrow" : `In ${n}d · ${fmtShort(k.sr.next)}`; };
-  function deckSrMenu(el, k) {
-    const set = (on, n) => { k.sr.on = on; if (n != null) k.sr.next = addIso(TODAY_ISO, n); render(); toast(on ? `${k.name}: next review ${fmtShort(k.sr.next)}` : `${k.name}: review schedule off`); };
-    openMenu(el, [{ head: "Review schedule" },
-      { icon: "repeat", label: "Spaced repetition", check: k.sr.on, run: () => set(!k.sr.on) }, "-",
-      ...[["Today", 0], ["Tomorrow", 1], ["In 3 days", 3], ["Next week", 7]].map(([l, n]) => ({ icon: "calendar", label: "Next review: " + l, check: k.sr.on && k.sr.next === addIso(TODAY_ISO, n), run: () => set(true, n) })), "-",
-      { icon: "chart-gantt", label: k.folder ? "Show on the timeline of " + folderName(k.folder) : "Add to a folder to show it on a timeline…", run: () => k.folder ? A["tl-show"](k.folder) : A["deck-folder"](k.id) }]);
+  /* ---------- a deck in the calendar ----------
+     A deck, or all of spaced repetition, gets time in the calendar like an event: a day, a time, whether it repeats. That only says
+     when you learn, not how. Spaced repetition's time is there from the start, at the length its cards ask for. */
+  const ST_SEC = 15; // about how long one card takes: answer, turn, rate
+  const deckEvShown = e => !e.deck || (e.deck === SR_ID ? D.decks.some(k => k.spaced) : !!find("deck", e.deck)); // a trashed deck's time goes with it
+  function deckEvSync() { // a deck's time keeps the deck's name, folder and space
+    D.events.forEach(e => { if (!e.deck) return; if (e.deck === SR_ID) { e.title = "Spaced repetition"; return; }
+      const k = find("deck", e.deck); if (!k) return; e.title = k.name; if (k.folder) e.folder = k.folder; else delete e.folder; e.space = k.space; });
+  }
+  const repShort = (r, date) => { const iv = r.interval || 1, days = (r.days && r.days.length ? r.days : [fromIso(date).getDay()]).slice().sort();
+    if (r.freq === "weekly" && iv === 1) return days.join() === "1,2,3,4,5" ? "Weekdays" : days.map(n => DAYS_LONG[n].slice(0, 3)).join(", ");
+    return iv === 1 ? { daily: "Daily", weekly: "Weekly", monthly: "Monthly", yearly: "Yearly" }[r.freq] : `Every ${iv} ${{ daily: "days", weekly: "weeks", monthly: "months", yearly: "years" }[r.freq]}`; };
+  const planDay = ev => DAYS_LONG[fromIso(ev.date).getDay()].slice(0, 3) + " " + fmtShort(ev.date);
+  const planShort = ev => (ev.rrule ? repShort(ev.rrule, ev.date) : planDay(ev)) + (ev.allDay ? "" : " · " + fmtT(ev.start)); // "Daily · 18:00", "Fri 12 Dec · 17:00"
+  const planText = ev => (ev.rrule ? repText(ev.rrule, ev.date) : planDay(ev)) + " · " + (ev.allDay ? "all day" : fmtT(ev.start) + "–" + fmtT(ev.end));
+  const planNext = ev => ev.rrule ? occurs(ev, TODAY_ISO, addIso(TODAY_ISO, 400))[0] || null : ev.date;
+  function planChip(k) {
+    const ev = deckEv(k.id), over = ev && !ev.rrule && ev.date < TODAY_ISO;
+    return `<button class="chip${!ev || over ? " is-empty" : ""}" data-a="deck-plan:${k.id}" title="${ev ? "When you learn this deck: " + planText(ev) : "Put this deck in your calendar"}">${ic("calendar-clock", 12)}${ev ? esc(planShort(ev)) : "Schedule"}</button>`;
+  }
+  function srSuggest() { // what spaced repetition asks for: about how many cards a day, how long that takes, how often (few cards: three days a week)
+    const cards = srDecks().flatMap(k => k.cards), now = cards.filter(stDue).length;
+    const week = [...Array(7)].reduce((s, _, i) => s + cards.filter(c => c.rv && c.rv.due === addIso(TODAY_ISO, i + 1)).length, 0);
+    const n = Math.max(1, now, Math.ceil(week / 7)), min = Math.min(60, Math.max(10, Math.ceil(n * ST_SEC / 60 / 5) * 5));
+    const few = n < 5;
+    return { n, min, few, rrule: few ? { freq: "weekly", interval: 1, days: [1, 3, 5] } : { freq: "daily", interval: 1 } };
+  }
+  function planDraft(id) { // a deck: the next full hour for half an hour; spaced repetition: at 18:00, as often and as long as suggested
+    const k = id === SR_ID ? null : find("deck", id), g = id === SR_ID ? srSuggest() : null;
+    const s = g ? 1080 : Math.min(1380, Math.ceil((nowMin() + 1) / 60) * 60), date = g && nowMin() >= s ? addIso(TODAY_ISO, 1) : TODAY_ISO;
+    return Object.assign(newEvent({ date, start: s, end: Math.min(1440, s + (g ? g.min : 30)), folder: k && k.folder }), { deck: id, title: k ? k.name : "Spaced repetition" }, g ? { rrule: g.rrule } : {});
+  }
+  function openPlan(id) { if (id !== SR_ID && !find("deck", id)) return; const ev = deckEv(id); openEditor(null, ev ? JSON.parse(JSON.stringify(ev)) : planDraft(id)); }
+  function srHelpHtml() { // in the editor of spaced repetition's time: the suggestion, one click away
+    const g = srSuggest();
+    return `<div class="ce-help">${ic("lightbulb", 15)}<div class="ce-help-t"><b>About ${g.n} ${g.n === 1 ? "card" : "cards"} a day · about ${g.min} min</b><span>${g.few ? "With this few cards, three days a week is enough." : "Spaced repetition works best a little every day."}</span></div><button class="btn sm" data-a="pl-suggest">${g.few ? "Mon, Wed, Fri" : "Daily"}, ${g.min} min</button></div>`;
   }
   // practice: multiple choice built from every deck; wrong options are answers from other cards
   function practiceQuestions() {
@@ -2367,14 +2764,38 @@
     const mastery = D.decks.map(k => { const kn = k.cards.filter(x => x.known).length, pct = Math.round(kn / k.cards.length * 100);
       return `<div class="an-row" title="${esc(k.name)}: ${kn} of ${k.cards.length} cards known"><span class="an-lbl">${ic("gallery-vertical-end", 13)}${esc(k.name)}</span><span class="an-track"><span class="an-bar" style="width:${pct}%"></span></span><span class="an-v">${pct}%</span></div>`; }).join("");
     const days = WEEKDAYS.map((w, n) => `<div class="wk-col${n === TODAY_IDX ? " today" : ""}" title="${w}: ${D.studyMinutes[n]} min"><span class="wk-v">${D.studyMinutes[n] || ""}</span><span class="wk-track"><span class="wk-bar" style="height:${D.studyMinutes[n] / max * 100}%"></span></span><span class="wk-d">${w}</span></div>`).join("");
+    // spaced repetition: its cards by phase, the time until they come again (Phase 6's steps; a card rated in 4 levels sits by its interval)
+    const srCards = srDecks().flatMap(k => k.cards), srDueN = srCards.filter(stDue).length;
+    const ph = [{ n: "New", s: "not learned yet" }, ...P6.map((d, i) => ({ n: "Phase " + (i + 1), s: d === 1 ? "1 day" : d < 7 ? d + " days" : d < 30 ? d / 7 + (d === 7 ? " week" : " weeks") : d < 90 ? "1 month" : "3 months" }))].map(p => Object.assign(p, { v: 0 }));
+    srCards.forEach(c => { const iv = c.rv && c.rv.ivl; ph[!c.rv || !iv ? 0 : 1 + Math.min(5, P6.findIndex(d => iv <= d) < 0 ? 5 : P6.findIndex(d => iv <= d))].v++; });
+    const phMax = Math.max(1, ...ph.map(p => p.v));
+    const phases = srCards.length ? `<div class="srp" role="img" aria-label="Cards per phase: ${ph.map(p => p.n + " " + p.v).join(", ")}">${ph.map(p => `<div class="srp-col" title="${p.v} ${p.v === 1 ? "card" : "cards"} · ${p.n} (${p.s})"><div class="srp-plot"><span class="srp-v${p.v ? "" : " is-zero"}">${p.v}</span>${p.v ? `<span class="srp-bar" style="height:calc((100% - 22px) * ${(p.v / phMax).toFixed(3)})"></span>` : ""}</div><span class="srp-n">${p.n}</span><span class="srp-s">${p.s}</span></div>`).join("")}</div>
+        <div class="srp-foot">${srCards.length} ${srCards.length === 1 ? "card" : "cards"} in spaced repetition · ${srDueN} due today · ${ph[6].v} in the last phase</div>`
+      : `<div class="none">No deck is in spaced repetition yet. Switch it on for a deck under Flashcards to see its cards by phase.</div>`;
+    // activity: cards studied per day over the last year, a square a day, darker the more it was (none: empty)
+    const perDay = {}; D.decks.forEach(k => k.sessions.forEach(s => { perDay[s.date] = (perDay[s.date] || 0) + (s.total || 0); }));
+    const minDay = {}; D.timeLog.forEach(e => { if (e.deck) minDay[e.date] = (minDay[e.date] || 0) + e.min; });
+    const today = fromIso(TODAY_ISO), w0 = addD(weekStartOf(today), -52 * 7), wks = [...Array(53)].map((_, w) => addD(w0, w * 7));
+    const yr = wks.flatMap(w => [...Array(7)].map((_, i) => iso(addD(w, i)))).filter(d => d <= TODAY_ISO), hmMax = Math.max(1, ...yr.map(d => perDay[d] || 0));
+    const hmTotal = yr.reduce((s, d) => s + (perDay[d] || 0), 0), hmDays = yr.filter(d => perDay[d]).length;
+    const hmCell = d => { const n = perDay[d] || 0, lv = n ? Math.min(4, Math.ceil(n / hmMax * 4)) : 0, mn = Math.round(minDay[d] || 0), dd = fromIso(d);
+      return `<i class="hm-c l${lv}${d === TODAY_ISO ? " now" : ""}" title="${n ? n + (n === 1 ? " card" : " cards") + (mn ? " · " + mn + " min" : "") : "Nothing studied"} · ${DAYS_LONG[dd.getDay()].slice(0, 3)} ${fmtShort(d)} ${d.slice(0, 4)}"></i>`; };
+    const hmCols = wks.map(w => `<div class="hm-col">${[...Array(7)].map((_, i) => { const d = iso(addD(w, i)); return d > TODAY_ISO ? `<i class="hm-c is-out"></i>` : hmCell(d); }).join("")}</div>`).join("");
+    const hmMonths = wks.map((w, i) => { const m = w.getMonth(); return i && m !== wks[i - 1].getMonth() ? `<span style="left:${(i / wks.length * 100).toFixed(2)}%">${MONTHS[m]}</span>` : ""; }).join("");
+    const hmDaysL = [...Array(7)].map((_, i) => { const wd = (CP().weekStart + i) % 7; return `<span>${[1, 3, 5].includes(wd) ? DAYS_LONG[wd].slice(0, 3) : ""}</span>`; }).join("");
+    const activity = `<div class="card hm-card"><div class="an-title">Activity <span class="mono" style="color:var(--text-tertiary);font-weight:400">cards studied per day</span></div>
+      <div class="hm" role="img" aria-label="${hmTotal} cards studied on ${hmDays} days in the last year"><div class="hm-mo">${hmMonths}</div><div class="hm-wd">${hmDaysL}</div><div class="hm-grid">${hmCols}</div></div>
+      <div class="hm-foot"><span>${hmTotal} ${hmTotal === 1 ? "card" : "cards"} in the last year · active on ${hmDays} ${hmDays === 1 ? "day" : "days"}</span><span class="spacer"></span><span class="hm-key">Less<i class="hm-c l0"></i><i class="hm-c l1"></i><i class="hm-c l2"></i><i class="hm-c l3"></i><i class="hm-c l4"></i>More</span></div></div>`;
     const log = D.learnLog.slice(0, 8).map(l => `<div class="lg-row">${ic(LOG_KIND[l.type][0], 14, "var(--text-secondary)")}<span class="lg-t">${LOG_KIND[l.type][1]} · ${esc(l.deck)}</span><span class="mono">${l.score}/${l.total}</span><span class="lg-when">${l.when === "now" ? "just now" : l.when + " ago"}</span></div>`).join("");
     return header("Track & progress", { lead: ic("trending-up", 16, "var(--text-secondary)") }) + `<div class="scroll"><div class="home">
       <div class="stats">${stat(known + "/" + cards.length, "Cards mastered", "check")}${stat(acc + "%", "Practice accuracy", "target")}${stat(week + " min", "Studied this week", "timer")}${stat(streak + (streak === 1 ? " day" : " days"), "Current streak", "flame")}</div>
+      ${activity}
       <div class="an-grid">
         <div class="card"><div class="an-title">Mastery by deck</div><div class="an-bars">${mastery}</div>
           <div style="margin-top:14px;display:flex;gap:8px"><button class="btn sm" data-a="go:wiki/flashcards">${ic("gallery-vertical-end", 13)}Study</button><button class="btn sm" data-a="go:wiki/practice">${ic("dumbbell", 13)}Practice</button></div></div>
         <div class="card"><div class="an-title">Study time this week <span class="mono" style="color:var(--text-tertiary);font-weight:400">minutes</span></div><div class="wk">${days}</div></div>
       </div>
+      <div class="card srp-card"><div class="an-title">Spaced repetition <span class="mono" style="color:var(--text-tertiary);font-weight:400">cards per phase</span></div>${phases}</div>
       <div class="card" style="margin-top:12px"><div class="an-title">Recent activity</div>${log || '<div class="none">No sessions yet. Finish a deck or a practice round to see it here.</div>'}</div>
     </div></div>`;
   }
@@ -2428,7 +2849,7 @@
   }
   function tutorAsk(text) { if (!text.trim()) return; if (S.route !== "wiki/tutor/chat") go("wiki/tutor/chat"); D.tutorLog.push({ me: true, text }, { me: false, text: tutorAnswer(text) }); render(); setTimeout(() => { const p = document.getElementById("tutor-prompt"); p && p.focus(); }); }
   function viewWiki(parts) {
-    if (parts[1] === "flashcards") return viewFlashcards(parts[2], parts[3]);
+    if (parts[1] === "flashcards") return viewFlashcards(parts[2], parts[3], parts[4]);
     if (parts[1] === "practice") return parts[2] === "test" ? viewPractice() : parts[2] === "braindump" ? viewBrainDump() : viewPracticeHome();
     if (parts[1] === "tutor") return parts[2] === "chat" ? viewTutor() : parts[2] === "summary" ? viewSummary() : viewTutorHome();
     if (parts[1] === "progress") return viewProgress();
@@ -2456,9 +2877,9 @@
      (multi-day events, goals, next reviews) and small bars of the time logged */
   const TL_SIDE = 264, TL_PX = { day: 960, month: 30, quarter: 10, year: 3.2 }; // left column width, pixels per day
   const TL_SCALES = [["day", "Day"], ["month", "Month"], ["quarter", "Quarter"], ["year", "Year"]];
-  const TL_LAYERS = [["todo", "ToDos"], ["event", "Events"], ["goal", "Goals"], ["review", "Reviews"], ["time", "Time"]];
+  const TL_LAYERS = [["todo", "ToDos"], ["event", "Events"], ["goal", "Goals"], ["review", "Learning"], ["time", "Time"]];
   // where each layer comes from (tooltip of its chip)
-  const TL_SOURCE = { todo: "ToDos with a due date, from ToDos and the calendar", event: "One-off calendar events in a folder (repeating ones and ToDo time blocks are left out)", goal: "Goals with a target date", review: "Flashcard decks in a folder: past study sessions and the next review", time: "Time logged on the time sheet and while studying flashcards" };
+  const TL_SOURCE = { todo: "ToDos with a due date, from ToDos and the calendar", event: "One-off calendar events in a folder (repeating ones and ToDo time blocks are left out)", goal: "Goals with a target date", review: "Flashcard decks in a folder: past study sessions and the times planned for learning (spaced repetition too, in each folder with decks in it)", time: "Time logged on the time sheet and while studying flashcards" };
   const TL_MIN = 1.5, TL_MAX = 1440; // zoom limits in pixels per day
   S.tlPx = Math.min(TL_MAX, Math.max(TL_MIN, +store.get("tlPx", TL_PX[store.get("tlScale", "quarter")] || TL_PX.quarter) || TL_PX.quarter));
   // what the ruler shows at a scale: hours from 240px a day, days from 18px, weeks from 6px, otherwise only months
@@ -2472,28 +2893,33 @@
   const GOAL_C = { on: "var(--hl)", risk: "var(--text-primary)", off: "var(--text-primary)", idea: "var(--text-tertiary)" };
   // recurring events are left out: a weekly meeting would fill the whole lane; so are a ToDo's time blocks (the ToDo shows)
   function tlLane(fid) {
-    const own = x => (x.folder || null) === fid, f = folder(fid), L = S.tlLayers, pts = [], spans = [], tags = [];
-    const evs = D.events.filter(e => own(e) && !e.rrule && !e.todo), multi = e => e.endDate && e.endDate !== e.date;
+    const own = x => (x.folder || null) === fid, f = folder(fid), L = S.tlLayers, pts = [], spans = [], tags = [], plans = [];
+    const evs = D.events.filter(e => own(e) && !e.rrule && !e.todo && !e.deck), multi = e => e.endDate && e.endDate !== e.date;
     if (L.todo) D.todos.filter(t => own(t) && t.due).forEach(t => pts.push({ k: "todo", x: t, d: dueIso(t) }));
     if (L.event) { evs.filter(e => !multi(e)).forEach(e => pts.push({ k: "event", x: e, d: e.date })); evs.filter(multi).forEach(e => spans.push({ k: "event", x: e, a: e.date, b: e.endDate })); }
     if (L.goal) D.horizons.filter(g => own(g) && g.target).forEach(g => tags.push({ k: "goal", x: g, d: g.target }));
-    if (L.review) D.decks.filter(own).forEach(k => { k.sessions.forEach(s => pts.push({ k: "session", x: k, s, d: s.date })); if (k.sr.on) tags.push({ k: "review", x: k, d: k.sr.next }); });
+    if (L.review) { // learning: past sessions, and the times planned for it (a one-off time is a label, a repeating one a strip with a mark per time)
+      const plan = (ev, x) => { if (ev && ev.rrule) plans.push({ k: "plan", ev, x }); else if (ev) tags.push({ k: "review", x, d: ev.date, ev }); };
+      D.decks.filter(own).forEach(k => { k.sessions.forEach(s => pts.push({ k: "session", x: k, s, d: s.date })); plan(deckEv(k.id), k); });
+      if (D.decks.some(k => own(k) && k.spaced)) plan(deckEv(SR_ID), { id: SR_ID, name: "Spaced repetition" }); // spaced repetition shows in each folder with decks in it
+    }
     const heat = L.time ? heatOf(fid) : {}, log = L.time ? D.timeLog.filter(e => logFolder(e) === fid) : [];
-    return { fid, f, pts, spans, tags, heat, log, n: pts.length + spans.length + tags.length + Object.keys(heat).length };
+    return { fid, f, pts, spans, tags, plans, heat, log, n: pts.length + spans.length + tags.length + plans.length + Object.keys(heat).length };
   }
   // a goal's target as text: the day, plus the time when it has one
   const goalWhen = g => fmtShort(g.target) + (g.targetTime ? ", " + fmtT(inputToMin(g.targetTime)) : "");
-  const tlLabel = it => it.k === "review" ? "Review · " + it.x.name : it.k === "goal" ? it.x.title : it.k === "event" ? it.x.title || "(No title)" : it.x.name;
+  const tlLabel = it => it.k === "review" || it.k === "plan" ? "Learn · " + it.x.name : it.k === "goal" ? it.x.title : it.k === "event" ? it.x.title || "(No title)" : it.x.name;
   // tooltips: plain lines, shown by the hover handler below
   function tlTip(it) {
     const f = d => fmtShort(d) + (d.slice(0, 4) !== TODAY_ISO.slice(0, 4) ? " " + d.slice(0, 4) : "");
     if (it.k === "todo") return `ToDo · ${it.x.text}\nDue ${it.x.due}${it.x.done ? " · done" : it.d < TODAY_ISO ? " · overdue" : ""}`;
     if (it.k === "event") return `Event · ${it.x.title || "(No title)"}\n${it.a && it.a !== it.b ? f(it.a) + " – " + f(it.b) : f(it.a || it.d) + (it.x.allDay ? " · all day" : " · " + fmtT(it.x.start) + " – " + fmtT(it.x.end))}`;
     if (it.k === "session") return `Studied · ${it.x.name}\n${f(it.d)} · ${it.s.good} of ${it.s.total} known`;
-    if (it.k === "review") return `Next review · ${it.x.name}\n${f(it.d)} · ${srLabel(it.x)} · every ${it.x.sr.every || 1}d`;
+    if (it.k === "plan") { const nx = (it.occ || []).find(d => d >= TODAY_ISO); return `Learn · ${it.x.name}\n${planText(it.ev)}${nx ? "\nNext " + f(nx) : ""}`; }
+    if (it.k === "review") return `Learn · ${it.x.name}\n${it.ev.rrule ? planText(it.ev) + " · next " + f(it.d) : f(it.d) + " · " + (it.ev.allDay ? "all day" : fmtT(it.ev.start) + " – " + fmtT(it.ev.end))}`;
     if (it.k === "goal") return `Goal · ${it.x.title}\nTarget ${f(it.d)}${it.x.targetTime ? ", " + fmtT(inputToMin(it.x.targetTime)) : ""} · ${{ on: "On track", risk: "At risk", idea: "Idea" }[it.x.conf] || ""}`;
   }
-  const tlAct = it => it.k === "todo" ? `tl-todo:${it.x.id}` : it.k === "event" ? `open:event|${it.x.id}` : it.k === "goal" ? `open:goal|${it.x.id}` : `deck-sr:${it.x.id}`;
+  const tlAct = it => it.k === "todo" ? `tl-todo:${it.x.id}` : it.k === "event" ? `open:event|${it.x.id}` : it.k === "goal" ? `open:goal|${it.x.id}` : `deck-plan:${it.x.id}`;
   // fids in tree order (null = no folder); keep(f) keeps a lane without anything dated; opts.base indents below that folder;
   // opts.lanes draws ready-made lanes instead (a lane's side replaces the folder column), opts.from/to/px fix the range and scale
   function tlChart(fids, keep, opts = {}) {
@@ -2540,7 +2966,12 @@
       pts.forEach(p => { const last = groups[groups.length - 1]; if (last && p.cx - last[0].cx < 14) last.push(p); else groups.push([p]); });
       // bars and labels: packed into as few rows as fit without overlapping (label width estimated from its length)
       const est = s => s.length * 6.3 + 30, rows = [];
-      const items = [...l.spans.map(s => { const x0 = X(s.a) + (s.m0 != null ? px * s.m0 / 1440 : 0), x1 = X(s.b) + (s.m1 != null ? px * s.m1 / 1440 : px); return Object.assign(s, { x0, x1, ext: x1 }); }),
+      // a repeating learning time: its times in view, each a mark at its hour as wide as it lasts
+      const plans = (l.plans || []).map(p => { const occ = occurs(p.ev, s0, iso(addD(t1, -1))); if (!occ.length) return null;
+        const m0 = p.ev.allDay ? 0 : p.ev.start, tw = Math.max(2, px * (p.ev.allDay ? 1440 : Math.max(0, p.ev.end - p.ev.start)) / 1440), x0 = X(occ[0]) + px * m0 / 1440;
+        const x1 = Math.max(X(occ[occ.length - 1]) + px * m0 / 1440 + tw, x0 + est(tlLabel(p) + planShort(p.ev)) + 20);
+        return Object.assign(p, { occ, m0, tw, a: occ[0], b: occ[occ.length - 1], x0, x1, ext: x1 }); }).filter(Boolean);
+      const items = [...plans, ...l.spans.map(s => { const x0 = X(s.a) + (s.m0 != null ? px * s.m0 / 1440 : 0), x1 = X(s.b) + (s.m1 != null ? px * s.m1 / 1440 : px); return Object.assign(s, { x0, x1, ext: x1 }); }),
         ...l.tags.map(t => { const x0 = at(t.d, t.k === "goal" && t.x.targetTime ? inputToMin(t.x.targetTime) : null) - 11; return Object.assign(t, { x0, ext: x0 + est(tlLabel(t)) + (t.k === "goal" && t.x.targetTime ? 72 : 34) }); })]
         .filter(it => (it.a ? it.b >= s0 && it.a < iso(t1) : inRange(it.d))).sort((p, q) => p.x0 - q.x0);
       items.forEach(it => { let r = rows.findIndex(end => end + 8 <= it.x0); if (r < 0) { r = rows.length; rows.push(0); } rows[r] = it.ext; it.row = r; });
@@ -2574,6 +3005,10 @@
       };
       const item = it => {
         const top = 12 + PT + it.row * 30 + 4, tip = esc(tlTip(it)), lbl = esc(tlLabel(it));
+        if (it.k === "plan") {
+          const marks = it.occ.map(d => `<i${d < TODAY_ISO ? ' class="past"' : ""} style="left:${(X(d) + px * it.m0 / 1440 - it.x0).toFixed(1)}px;width:${it.tw.toFixed(1)}px"></i>`).join("");
+          return `<button class="tlv-bar b-plan" style="left:${it.x0}px;top:${top}px;width:${it.x1 - it.x0}px;--c:${evColor(it.ev)}" data-a="${tlAct(it)}" data-tip="${tip}"><span class="tlv-marks">${marks}</span><span class="tlv-bl">${ic(it.x.id === SR_ID ? "repeat" : "gallery-vertical-end", 12)}<span>${lbl}</span><em>${esc(planShort(it.ev))}</em></span></button>`;
+        }
         if (it.k === "goal" || it.k === "review") {
           const late = it.k === "review" && it.d < TODAY_ISO, c = it.k === "goal" ? GOAL_C[it.x.conf] || GOAL_C.idea : "var(--text-secondary)";
           return `<button class="tlv-tag t-${it.k}${late ? " is-late" : ""}" style="left:${it.x0}px;top:${top}px;--c:${c}" data-a="${tlAct(it)}" data-tip="${tip}">${ic(it.k === "goal" ? "flag" : "repeat", 12)}<span>${lbl}</span><em>${it.k === "goal" ? goalWhen(it.x) : fmtShort(it.d)}</em></button>`;
@@ -2672,10 +3107,10 @@
   // "+" on a lane: a new ToDo, event or goal in this folder, or something already there put on its timeline
   function tlAddMenu(el, fid) {
     const f = folder(fid), name = f ? f.name : "No folder", own = x => (x.folder || null) === fid;
-    const decks = D.decks.filter(k => !(own(k) && k.sr.on)), goals = D.horizons.filter(g => !g.target && (own(g) || !g.folder)), todos = D.todos.filter(t => own(t) && !t.done && !t.due).slice(0, 4);
+    const decks = D.decks.filter(k => !(own(k) && deckEv(k.id))), goals = D.horizons.filter(g => !g.target && (own(g) || !g.folder)), todos = D.todos.filter(t => own(t) && !t.done && !t.due).slice(0, 4);
     openMenu(el, [{ head: "New in " + name }, ...tlNewItems(fid),
       ...(decks.length || goals.length || todos.length ? ["-", { head: "Put on this timeline" }] : []),
-      ...decks.map(k => ({ icon: "repeat", label: `Review deck: ${k.name}${own(k) ? "" : "  ·  moves here"}`, run: () => { k.folder = fid; k.sr.on = true; if (k.sr.next < TODAY_ISO) k.sr.next = TODAY_ISO; if (fid) revealFolder(fid); render(); toast(`${k.name}: next review ${fmtShort(k.sr.next)}`); } })),
+      ...decks.map(k => ({ icon: "calendar-clock", label: `Schedule deck: ${k.name}${own(k) ? "" : "  ·  moves here"}`, run: () => { k.folder = fid; if (fid) revealFolder(fid); render(); openPlan(k.id); } })),
       ...goals.map(g => ({ icon: "flag", label: `Target date for: ${g.title}`, run: () => goalOnTimeline(g.id, fid) })),
       ...todos.map(t => ({ icon: "calendar", label: `Due date for: ${t.text}`, run: () => openPanel("todo", t.id) }))]);
   }
@@ -3209,16 +3644,12 @@
   // the running timer survives a reload; #words in its note become tags when it stops
   D.timer = Object.assign({ running: false, start: 0, note: "", folder: null, todo: null, deck: null, entry: null, pomo: false, pomoMin: 25 }, D.timer); // entry: the session it continues
   D.timeGoal = D.timeGoal || 0; // minutes per week, 0 = no goal
+  D.studyPrefs = D.studyPrefs || { typeOut: false }; // learning: with "Type out" on the app checks answers itself
+  D.srPrefs = D.srPrefs || { method: "phase6" }; // spaced repetition: how you rate a card, right or wrong (Phase 6) or in 4 levels (like Anki)
   const tmIn = (from, to) => D.timeLog.filter(e => e.date >= from && e.date <= to);
   const tmSum = list => list.reduce((s, e) => s + e.min, 0);
   const logFolder = e => "folder" in e ? e.folder || null : e.todo ? (todo(e.todo) || {}).folder || null : e.deck ? (D.decks.find(k => k.id === e.deck) || {}).folder || null : null;
   // a finished session: well known (80%+) doubles the gap to the next review, otherwise it is due again tomorrow
-  function deckReviewed(k, good, total, min) {
-    k.sessions.push({ date: TODAY_ISO, good, total });
-    const sr = k.sr; sr.on = true;
-    sr.every = good / Math.max(1, total) >= .8 ? Math.min(60, Math.max(1, sr.every || 1) * 2) : 1; sr.next = addIso(TODAY_ISO, sr.every);
-    D.timeLog.push({ id: uid("tm"), date: TODAY_ISO, min, deck: k.id });
-  }
   // minutes per day for one folder
   function heatOf(fid) {
     const out = {}, add = (d, m) => { out[d] = (out[d] || 0) + m; };
@@ -3264,7 +3695,7 @@
   const calCol = c => CAL_COLORS[(c || {}).color] || CAL_COLORS.graphite;
   const evColor = ev => CAL_COLORS[ev.color] || calCol(calOf(ev.cal));
   const evLocked = ev => !!(calOf(ev.cal) || {}).readonly;
-  const evIcon = ev => ev.todo ? ((todo(ev.todo) || {}).done ? "circle-check" : "circle") : ev.type === "focus" ? "headphones" : "";
+  const evIcon = ev => ev.deck ? (ev.deck === SR_ID ? "repeat" : "gallery-vertical-end") : ev.todo ? ((todo(ev.todo) || {}).done ? "circle-check" : "circle") : ev.type === "focus" ? "headphones" : "";
   // a done ToDo in the calendar: a filled circle with the tick cut out, easier to spot than the outline
   const doneMark = size => `<span class="ck-done" style="--s:${size}px">${ic("check", Math.max(7, Math.round(size * .6)))}</span>`;
   const evMark = (ev, size) => ev.todo && (todo(ev.todo) || {}).done ? doneMark(size) : evIcon(ev) ? ic(evIcon(ev), size) : "";
@@ -3283,9 +3714,15 @@
     return holCache[y] = [[`${y}-01-01`, "New Year's Day"], [ea(-2), "Good Friday"], [ea(1), "Easter Monday"], [`${y}-05-01`, "Labour Day"], [ea(39), "Ascension Day"], [ea(50), "Whit Monday"], [`${y}-10-03`, "German Unity Day"], [`${y}-12-25`, "Christmas Day"], [`${y}-12-26`, "Boxing Day"]]
       .map(([date, title]) => ({ id: "hol-" + date, title, cal: "cal-hol", date, allDay: true }));
   }
-  const eventsFor = (from, to) => { const out = D.events.slice(); for (let y = +from.slice(0, 4); y <= +to.slice(0, 4); y++) out.push(...holidays(y)); return out; };
+  const eventsFor = (from, to) => { const out = D.events.filter(deckEvShown); for (let y = +from.slice(0, 4); y <= +to.slice(0, 4); y++) out.push(...holidays(y)); return out; };
 
   // start days of an event's occurrences that overlap [from, to] (ISO, inclusive)
+  // the nth weekday wd of the month m0 (its first day); nth 5 is the last one
+  const nthDay = (m0, wd, nth) => { const y = m0.getFullYear(), m = m0.getMonth(), first = (wd - m0.getDay() + 7) % 7 + 1, len = new Date(y, m + 1, 0).getDate();
+    return new Date(y, m, nth >= 5 ? first + 7 * Math.floor((len - first) / 7) : first + 7 * (nth - 1)); };
+  const NTH = ["first", "second", "third", "fourth", "last"];
+  const andList = a => a.length > 1 ? a.slice(0, -1).join(", ") + " and " + a[a.length - 1] : a[0] || "";
+  const wkOrder = days => days.slice().sort((a, b) => (a - CP().weekStart + 7) % 7 - (b - CP().weekStart + 7) % 7); // in the order of the week
   function occurs(ev, from, to) {
     const span = ev.endDate ? isoDiff(ev.date, ev.endDate) : 0, r = ev.rrule, out = [];
     const hit = s => s <= to && addIso(s, span) >= from;
@@ -3297,6 +3734,12 @@
     else if (r.freq === "weekly") {
       const days = (r.days && r.days.length ? r.days : [start.getDay()]).slice().sort();
       outer: for (let w = addD(start, -start.getDay()); w <= lim; w = addD(w, 7 * iv)) for (const k of days) { const d = addD(w, k); if (d < start) continue; if (d > lim || !push(d)) break outer; }
+    } else if (r.days && r.days.length) { // monthly / yearly on weekdays, in the same week of the month as the first day (the 2nd Thursday …; a 5th is the last)
+      const nth = Math.ceil(start.getDate() / 7), step = r.freq === "yearly" ? 12 * iv : iv;
+      outer: for (let k = 0; ; k += step) {
+        const m0 = new Date(start.getFullYear(), start.getMonth() + k, 1); if (m0 > lim) break;
+        for (const d of r.days.map(wd => nthDay(m0, wd, nth)).sort((a, b) => a - b)) { if (d < start) continue; if (d > lim || !push(d)) break outer; }
+      }
     } else { // monthly / yearly on the same day of the month; months without that day are skipped
       const step = r.freq === "yearly" ? 12 * iv : iv;
       for (let k = 0; ; k += step) { const d = new Date(start.getFullYear(), start.getMonth() + k, start.getDate()); if (d > lim) break; if (d.getDate() !== start.getDate()) continue; if (!push(d)) break; }
@@ -3325,11 +3768,12 @@
   const dimCls = o => (isPast(o) && CP().dimPast ? " past" : "") + (o.ev.rsvp === "no" ? " declined" : o.ev.rsvp === "maybe" ? " maybe" : "");
   function repText(r, date) {
     if (!r) return "Does not repeat";
-    const d = fromIso(date), iv = r.interval || 1, days = (r.days && r.days.length ? r.days : [d.getDay()]).slice().sort();
+    const d = fromIso(date), iv = r.interval || 1, wd = r.days && r.days.length, days = wkOrder(wd ? r.days : [d.getDay()]), names = andList(days.map(k => DAYS_LONG[k]));
+    const nth = NTH[Math.min(5, Math.ceil(d.getDate() / 7)) - 1];
     let s = iv === 1 ? { daily: "Daily", weekly: "Weekly", monthly: "Monthly", yearly: "Annually" }[r.freq] : `Every ${iv} ${{ daily: "days", weekly: "weeks", monthly: "months", yearly: "years" }[r.freq]}`;
-    if (r.freq === "weekly") s += days.join() === "1,2,3,4,5" ? " on weekdays" : " on " + days.map(k => DAYS_LONG[k]).join(", ");
-    if (r.freq === "monthly") s += " on day " + d.getDate();
-    if (r.freq === "yearly") s += ` on ${d.getDate()} ${MONTHS_LONG[d.getMonth()]}`;
+    if (r.freq === "weekly") s = days.length === 7 ? (iv === 1 ? "Daily" : s + " on every day") : s + (days.slice().sort().join() === "1,2,3,4,5" ? " on weekdays" : " on " + names);
+    if (r.freq === "monthly") s += wd ? ` on the ${nth} ${names}` : " on day " + d.getDate();
+    if (r.freq === "yearly") s += wd ? ` on the ${nth} ${names} of ${MONTHS_LONG[d.getMonth()]}` : ` on ${d.getDate()} ${MONTHS_LONG[d.getMonth()]}`;
     return s + (r.count ? `, ${r.count} times` : r.until ? ", until " + fmtShort(r.until) + " " + r.until.slice(0, 4) : "");
   }
   function occWhen(o) {
@@ -3568,6 +4012,7 @@
     const rsvpIc = r => r === "yes" ? ic("check", 12, "var(--success)") : r === "no" ? ic("x", 12, "var(--danger)") : ic("circle-help", 12, "var(--text-tertiary)");
     return `<div class="cp-acts">${locked ? "" : `<button class="ib" data-a="cal-edit:${o.key}" title="Edit event  E">${ic("pencil", 15)}</button><button class="ib" data-a="cal-del:${o.key}" title="Delete event  Del">${ic("trash-2", 15)}</button><button class="ib" data-a="cal-omenu:${o.key}" title="Options">${ic("ellipsis", 15)}</button>`}<button class="ib" data-a="cal-popx" title="Close  Esc">${ic("x", 15)}</button></div>
       <div class="cp-head"><span class="cp-sw" style="background:${evColor(ev)}"></span><div><div class="cp-t">${evMark(ev, 16)}${evTitle(ev)}</div><div class="cp-sub">${occWhen(o)}</div>${ev.rrule ? `<div class="cp-sub">${ic("repeat", 11)} ${repText(ev.rrule, ev.date)}</div>` : ""}</div></div>
+      ${ev.deck ? row(ev.deck === SR_ID ? "repeat" : "gallery-vertical-end", `<div>${ev.deck === SR_ID ? "Time for spaced repetition" : "Time to learn this deck"}</div><div class="cp-foot cp-left"><button class="btn sm primary" data-a="plan-learn:${ev.deck}">${ic("play", 13)}Learn now</button></div>`) : ""}
       ${ev.todo && todo(ev.todo) ? row(todo(ev.todo).done ? doneMark(15) : "circle", `<div>Time for a ToDo${todo(ev.todo).done ? " · done" : ""}</div><div class="cp-foot cp-left"><button class="btn sm" data-a="cal-task-done:${ev.todo}">${todo(ev.todo).done ? "Mark as open" : "Mark ToDo complete"}</button><button class="btn sm ghost" data-a="go:pin/todos">Open ToDos</button></div>`) : ""}
       ${ev.meet ? row("video", `<button class="btn sm primary" data-a="cal-join:${esc(ev.meet)}">Join with Chameleon Meet</button><div class="cp-sub mono">${esc(ev.meet)}</div>`) : ""}
       ${ev.loc ? row("map-pin", esc(ev.loc)) : ""}
@@ -3650,24 +4095,33 @@
   function repKey(r, date) {
     if (!r) return "none";
     if ((r.interval || 1) > 1 || r.count || r.until) return "custom";
-    if (r.freq !== "weekly") return r.freq;
+    if (r.freq !== "weekly") return r.days && r.days.length ? "custom" : r.freq;
     const days = (r.days && r.days.length ? r.days : [fromIso(date).getDay()]).slice().sort();
     return days.join() === "1,2,3,4,5" ? "weekdays" : days.length === 1 && days[0] === fromIso(date).getDay() ? "weekly" : "custom";
   }
   function setRep(v) {
     const d = S.cal.ed.d, dow = fromIso(d.date).getDay();
     S.cal.custom = v === "custom";
-    d.rrule = { none: undefined, daily: { freq: "daily", interval: 1 }, weekly: { freq: "weekly", interval: 1, days: [dow] }, weekdays: { freq: "weekly", interval: 1, days: [1, 2, 3, 4, 5] }, monthly: { freq: "monthly", interval: 1 }, yearly: { freq: "yearly", interval: 1 }, custom: d.rrule || { freq: "weekly", interval: 1, days: [dow] } }[v];
+    d.rrule = { none: undefined, daily: { freq: "daily", interval: 1 }, weekly: { freq: "weekly", interval: 1, days: [dow] }, weekdays: { freq: "weekly", interval: 1, days: [1, 2, 3, 4, 5] }, monthly: { freq: "monthly", interval: 1 }, yearly: { freq: "yearly", interval: 1 }, custom: repCustom(d.rrule, dow) }[v];
+  }
+  function repCustom(r, dow) { // a repeat as the custom one sees it: weekdays, then weekly, monthly or yearly
+    const b = r ? JSON.parse(JSON.stringify(r)) : { freq: "weekly", interval: 1 };
+    if (b.freq === "daily" && (b.interval || 1) === 1) Object.assign(b, { freq: "weekly", days: [0, 1, 2, 3, 4, 5, 6] });
+    if (b.freq !== "daily" && !(b.days && b.days.length)) b.days = [dow];
+    return b;
   }
   function editorHtml() {
     const d = S.cal.ed.d, isNew = !D.events.some(e => e.id === d.id), c = calOf(d.cal) || {}, day = fromIso(d.date), r = d.rrule;
     const repVal = S.cal.custom && r ? "custom" : repKey(r, d.date);
     const repOpts = [["none", "Does not repeat"], ["daily", "Daily"], ["weekly", "Weekly on " + DAYS_LONG[day.getDay()]], ["weekdays", "Every weekday (Monday to Friday)"], ["monthly", "Monthly on day " + day.getDate()], ["yearly", `Annually on ${day.getDate()} ${MONTHS_LONG[day.getMonth()]}`], ["custom", "Custom…"]];
     const ends = !r ? "never" : r.until ? "on" : r.count ? "after" : "never";
-    const custom = repVal === "custom" ? `<div class="ce-custom"><span>Repeat every</span><input class="input ce-num" id="ce-iv" type="number" min="1" value="${r.interval || 1}">
-        <select class="input ce-sel" id="ce-freq">${[["daily", "days"], ["weekly", "weeks"], ["monthly", "months"], ["yearly", "years"]].map(([f, l]) => `<option value="${f}"${r.freq === f ? " selected" : ""}>${l}</option>`).join("")}</select>
-        ${r.freq === "weekly" ? `<div class="ce-wds">${[1, 2, 3, 4, 5, 6, 0].map(k => `<button class="${(r.days || [day.getDay()]).includes(k) ? "on" : ""}" data-a="ce-wd:${k}" title="${DAYS_LONG[k]}">${DAYS_LONG[k][0]}</button>`).join("")}</div>` : ""}
-        <div class="ce-ends"><span>Ends</span><div class="seg">${[["never", "Never"], ["on", "On"], ["after", "After"]].map(([k, l]) => `<button class="${ends === k ? "on" : ""}" data-a="ce-ends:${k}">${l}</button>`).join("")}</div>
+    // custom: the weekdays first, then whether that is every week, month or year (a month or year: that week of it, e.g. the 2nd Thursday)
+    const iv = r ? r.interval || 1 : 1, onDays = !r ? [] : r.freq === "daily" ? [0, 1, 2, 3, 4, 5, 6] : r.days && r.days.length ? r.days : [day.getDay()];
+    const custom = repVal === "custom" ? `<div class="ce-custom">
+        <div class="ce-cr"><span class="ce-cl">On</span><div class="ce-wds" role="group" aria-label="Weekdays">${[0, 1, 2, 3, 4, 5, 6].map(i => (CP().weekStart + i) % 7).map(k => `<button class="${onDays.includes(k) ? "on" : ""}" data-a="ce-wd:${k}" title="${DAYS_LONG[k]}" aria-pressed="${onDays.includes(k)}">${DAYS_LONG[k].slice(0, 2)}</button>`).join("")}</div></div>
+        <div class="ce-cr"><span class="ce-cl">Every</span><input class="input ce-num" id="ce-iv" type="number" min="1" value="${iv}" aria-label="How many"><div class="seg">${[["weekly", "week"], ["monthly", "month"], ["yearly", "year"]].map(([f, l]) => `<button class="${r.freq === f ? "on" : ""}" data-a="ce-rf:${f}">${l}${iv > 1 ? "s" : ""}</button>`).join("")}</div></div>
+        <div class="ce-rhint">${ic("repeat", 13)}<span>${esc(repText(r, d.date))}</span></div>
+        <div class="ce-cr ce-ends"><span class="ce-cl">Ends</span><div class="seg">${[["never", "Never"], ["on", "On"], ["after", "After"]].map(([k, l]) => `<button class="${ends === k ? "on" : ""}" data-a="ce-ends:${k}">${l}</button>`).join("")}</div>
         ${ends === "on" ? `<input class="input ce-date" id="ce-until" type="date" value="${r.until}">` : ends === "after" ? `<input class="input ce-num" id="ce-count" type="number" min="1" value="${r.count}"><span>occurrences</span>` : ""}</div></div>` : "";
     const clash = overlaps(d), busyGuest = name => overlaps(d, o => o.ev.org === name || (o.ev.guests || []).some(g => g.name === name)).length > 0;
     const guests = d.guests.map(g => `<span class="chip ce-guest"${busyGuest(g.name) ? ' title="Busy at this time"' : ""}>${av(g.name, 16)}${esc(g.name)}${busyGuest(g.name) ? '<i class="ce-busy"></i>' : ""}<span class="ce-x" data-a="ce-guest-x:${esc(g.name)}" title="Remove">${ic("x", 11)}</span></span>`).join("");
@@ -3675,26 +4129,26 @@
     const field = (icon, body) => `<div class="ce-f">${ic(icon, 16, "var(--text-tertiary)")}<div class="ce-fb">${body}</div></div>`;
     const seg = (act, cur, opts) => `<div class="seg">${opts.map(([k, l]) => `<button class="${cur === k ? "on" : ""}" data-a="${act}:${k}">${l}</button>`).join("")}</div>`;
     return `<div class="dialog cal-ed" role="dialog" aria-modal="true">
-      <div class="dh"><span class="pill-crumb">${ic("calendar", 13)}Calendar</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">${d.type === "task" ? "New task" : isNew ? "New event" : "Edit event"}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
+      <div class="dh"><span class="pill-crumb">${d.deck ? ic("gallery-vertical-end", 13) + "Flashcards" : ic("calendar", 13) + "Calendar"}</span><span class="crumb-sep">›</span><span style="font:var(--type-ui);font-weight:600">${d.deck ? (isNew ? "Schedule" : "Edit schedule") : d.type === "task" ? "New task" : isNew ? "New event" : "Edit event"}</span><span style="flex:1"></span><button class="ib" data-a="close" title="Close  Esc">${ic("x")}</button></div>
       <div class="db">
-        <input class="big" id="ce-title" placeholder="${d.type === "task" ? "Add a ToDo" : "Add title"}" value="${esc(d.title || "")}" autocomplete="off">
-        <div class="ce-types">${seg("ce-type", d.type || "event", CQ_TYPES)}</div>
+        <input class="big" id="ce-title" placeholder="${d.type === "task" ? "Add a ToDo" : "Add title"}" value="${esc(d.title || "")}" autocomplete="off"${d.deck ? " readonly" : ""}>${d.deck === SR_ID ? srHelpHtml() : ""}
+        ${d.deck ? "" : `<div class="ce-types">${seg("ce-type", d.type || "event", CQ_TYPES)}</div>`}
         ${field("clock", `<div class="ce-when"><input class="input ce-date" id="ce-date" type="date" value="${d.date}">${d.allDay ? "" : `<input class="input ce-time" id="ce-start" type="time" step="900" value="${minToInput(d.start)}"><span>–</span>${d.endDate ? `<input class="input ce-date" id="ce-enddate" type="date" value="${d.endDate}">` : ""}<input class="input ce-time" id="ce-end" type="time" step="900" value="${minToInput(d.end)}">`}${d.allDay ? `<span>–</span><input class="input ce-date" id="ce-enddate" type="date" value="${d.endDate || d.date}">` : ""}</div>
           <div class="ce-when"><label class="ce-check"><button class="switch${d.allDay ? " on" : ""}" data-a="ce-allday" role="switch" aria-checked="${!!d.allDay}"></button>All day</label>${d.allDay ? "" : `<label class="ce-check"><button class="switch${d.endDate ? " on" : ""}" data-a="ce-multi" role="switch" aria-checked="${!!d.endDate}"></button>Ends another day</label>`}<span class="mono ce-tz">GMT${tzLabel()}</span></div>
           ${clash.length ? `<div class="ce-hint">${ic("circle-alert", 13)}Overlaps with ${clash.map(o => `${evTitle(o.ev)} (${fmtT(o.ev.start)})`).join(", ")}</div>` : ""}
           <select class="input ce-sel" id="ce-rep">${repOpts.map(([k, l]) => `<option value="${k}"${repVal === k ? " selected" : ""}>${l}</option>`).join("")}</select>${custom}`)}
-        ${field("users", `<div class="ce-guests">${guests}<input class="input ce-gin" id="ce-guest" placeholder="Add guests — name or email, then Enter" autocomplete="off"></div>`)}
-        ${field("video", d.meet ? `<span class="chip">${ic("video", 13)}<span class="mono">${esc(d.meet)}</span><span class="ce-x" data-a="ce-meet-x" title="Remove">${ic("x", 11)}</span></span>` : `<button class="btn sm" data-a="ce-meet">${ic("video", 13)}Add Chameleon Meet video conferencing</button>`)}
-        ${field("map-pin", `<input class="input ce-wide" id="ce-loc" placeholder="Add location" value="${esc(d.loc || "")}" autocomplete="off">`)}
+        ${d.deck ? "" : field("users", `<div class="ce-guests">${guests}<input class="input ce-gin" id="ce-guest" placeholder="Add guests — name or email, then Enter" autocomplete="off"></div>`)}
+        ${d.deck ? "" : field("video", d.meet ? `<span class="chip">${ic("video", 13)}<span class="mono">${esc(d.meet)}</span><span class="ce-x" data-a="ce-meet-x" title="Remove">${ic("x", 11)}</span></span>` : `<button class="btn sm" data-a="ce-meet">${ic("video", 13)}Add Chameleon Meet video conferencing</button>`)}
+        ${d.deck ? "" : field("map-pin", `<input class="input ce-wide" id="ce-loc" placeholder="Add location" value="${esc(d.loc || "")}" autocomplete="off">`)}
         ${field("bell", `${rems}<button class="btn sm ghost" data-a="ce-rem-add">${ic("plus", 13)}Add notification</button>`)}
         ${field("calendar", `<div class="ce-row"><button class="chip" data-a="ce-cal"><i class="cal-dot" style="--c:${calCol(c)}"></i>${esc(c.name || "Calendar")}${ic("chevron-down", 12)}</button>
           <div class="ce-colors"><button class="fd-color${!d.color ? " on" : ""}" data-a="ce-color:none" title="Calendar colour" style="background:${calCol(c)}"></button><span class="ce-csep"></span>${Object.keys(CAL_COLORS).map(k => `<button class="fd-color${d.color === k ? " on" : ""}" data-a="ce-color:${k}" title="${CAL_COLOR_NAMES[k]}" style="background:${CAL_COLORS[k]}"></button>`).join("")}</div></div>`)}
-        ${field("folder", folderField(d.folder, "ce-folder"))}
-        ${field("tag", tagChip("ce-tags", d.tags || []))}
-        ${field("briefcase", `<div class="ce-row">${seg("ce-busy", d.busy || "busy", [["busy", "Busy"], ["free", "Free"]])}<select class="input ce-sel" id="ce-vis">${[["default", "Default visibility"], ["public", "Public"], ["private", "Private"]].map(([k, l]) => `<option value="${k}"${(d.vis || "default") === k ? " selected" : ""}>${l}</option>`).join("")}</select></div>`)}
+        ${d.deck ? "" : field("folder", folderField(d.folder, "ce-folder"))}
+        ${d.deck ? "" : field("tag", tagChip("ce-tags", d.tags || []))}
+        ${d.deck ? "" : field("briefcase", `<div class="ce-row">${seg("ce-busy", d.busy || "busy", [["busy", "Busy"], ["free", "Free"]])}<select class="input ce-sel" id="ce-vis">${[["default", "Default visibility"], ["public", "Public"], ["private", "Private"]].map(([k, l]) => `<option value="${k}"${(d.vis || "default") === k ? " selected" : ""}>${l}</option>`).join("")}</select></div>`)}
         ${field("align-left", `<textarea id="ce-desc" class="ce-desc" placeholder="Add description">${esc(d.desc || "")}</textarea>`)}
       </div>
-      <div class="df">${isNew ? "" : `<button class="btn danger-btn" data-a="ce-del">${ic("trash-2", 14)}Delete</button>`}<span style="flex:1"></span><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="ce-save">Save ${kbd([MOD, "⏎"])}</button></div></div>`;
+      <div class="df">${isNew ? "" : `<button class="btn danger-btn" data-a="ce-del">${ic("trash-2", 14)}${d.deck ? "Remove from calendar" : "Delete"}</button>`}<span style="flex:1"></span><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="ce-save">Save</button></div></div>`;
   }
   function openEditor(occKey, draft) {
     closeCalPop(true);
@@ -3721,8 +4175,8 @@
     const r = d.rrule;
     if (r && v("ce-iv")) { r.interval = Math.max(1, +v("ce-iv") || 1); r.freq = v("ce-freq") || r.freq; if (v("ce-until")) r.until = v("ce-until"); if (v("ce-count")) r.count = Math.max(1, +v("ce-count") || 1); }
   }
-  function redrawEd() {
-    syncEd(); if (!layer || !layer.querySelector(".cal-ed")) return;
+  function redrawEd(kept) { // kept: the draft was just changed in code, so the fields must not overwrite it
+    if (!kept) syncEd(); if (!layer || !layer.querySelector(".cal-ed")) return;
     const st = layer.querySelector(".db").scrollTop; layer.innerHTML = editorHtml(); layer.firstElementChild.style.animation = "none"; layer.querySelector(".db").scrollTop = st;
   }
   function addGuest(name) {
@@ -3731,7 +4185,8 @@
   }
   function saveEd() {
     syncEd(); const { d, occ } = S.cal.ed;
-    S.cal.folder = d.folder || null; store.set("calFolder", S.cal.folder);
+    if (!d.deck) { S.cal.folder = d.folder || null; store.set("calFolder", S.cal.folder); } // a deck's time leaves the calendar's folder as it is
+    if (d.deck === SR_ID && D.srPrefs) delete D.srPrefs.noPlan;
     let taskSnap = null;
     if (d.type === "task") {
       if (d.allDay) { closeLayer(); openTodoDialog({ due: fmtDay(fromIso(d.date)), folder: d.folder || null, name: d.title || "" }); return; }
@@ -3748,11 +4203,13 @@
     d.title = (d.title || "").trim(); ["loc", "desc", "folder"].forEach(k => { if (!(d[k] || "").trim()) delete d[k]; });
     if (d.folder) revealFolder(d.folder);
     if (d.vis === "default") delete d.vis; if (d.type === "event") delete d.type; if (d.busy === "busy") delete d.busy;
-    if (d.rrule && d.rrule.freq !== "weekly") delete d.rrule.days;
+    const rr = d.rrule; if (rr) { // all seven days every week is daily
+      if (rr.freq === "weekly" && (rr.interval || 1) === 1 && rr.days && rr.days.length === 7 && !rr.count && !rr.until) { rr.freq = "daily"; delete rr.days; }
+      if (rr.freq === "daily") delete rr.days; else if (rr.days) rr.days.sort(); }
     const orig = D.events.find(e => e.id === d.id);
-    if (!orig) { const snap = taskSnap || calSnap(); D.events.push(d); return finishEd(taskSnap ? "ToDo planned" : "Event saved", snap); }
+    if (!orig) { const snap = taskSnap || calSnap(); D.events.push(d); return finishEd(d.deck ? "Scheduled" : taskSnap ? "ToDo planned" : "Event saved", snap); }
     if (orig.rrule && occ) return askScope("Edit recurring event", scope => applyEdit(orig, occ.split("@")[1], d, scope));
-    const snap = taskSnap || calSnap(); Object.keys(orig).forEach(k => delete orig[k]); Object.assign(orig, d); finishEd(taskSnap ? "ToDo planned" : "Event saved", snap);
+    const snap = taskSnap || calSnap(); Object.keys(orig).forEach(k => delete orig[k]); Object.assign(orig, d); finishEd(d.deck ? "Schedule saved" : taskSnap ? "ToDo planned" : "Event saved", snap);
   }
   function finishEd(text, snap) { S.cal.ed = null; closeLayer(); render(); undoToast(text, snap); }
   // apply a changed occurrence `d` of the series `ev` to this occurrence, this and the following ones, or the whole series
@@ -3760,7 +4217,7 @@
     const snap = calSnap();
     if (scope === "all" || (scope === "following" && occDate === ev.date)) {
       const shift = isoDiff(occDate, d.date), span = d.endDate ? isoDiff(d.date, d.endDate) : 0, start = addIso(ev.date, shift);
-      if (shift && d.rrule && d.rrule.freq === "weekly" && d.rrule.days && d.rrule.days.length === 1) d.rrule.days = [fromIso(d.date).getDay()];
+      if (shift && d.rrule && d.rrule.freq !== "daily" && d.rrule.days && d.rrule.days.length === 1) d.rrule.days = [fromIso(d.date).getDay()];
       Object.keys(ev).forEach(k => delete ev[k]); Object.assign(ev, d, { date: start, endDate: span ? addIso(start, span) : undefined, exdates: shift ? [] : (d.exdates || []) });
     } else if (scope === "following") {
       ev.rrule = Object.assign({}, ev.rrule, { until: addIso(occDate, -1) });
@@ -3879,7 +4336,7 @@
       L.push("BEGIN:VEVENT", `UID:${ev.id}@chameleon.app`, "SUMMARY:" + icsEsc(ev.title || ""));
       if (ev.allDay) L.push("DTSTART;VALUE=DATE:" + icsD(ev.date), "DTEND;VALUE=DATE:" + icsD(addIso(end, 1)));
       else L.push("DTSTART:" + icsDT(ev.date, ev.start), "DTEND:" + icsDT(end, ev.end));
-      if (r) L.push("RRULE:" + [`FREQ=${r.freq.toUpperCase()}`, r.interval > 1 ? "INTERVAL=" + r.interval : "", r.freq === "weekly" && r.days ? "BYDAY=" + r.days.map(k => ICS_DAYS[k]).join(",") : "", r.count ? "COUNT=" + r.count : "", r.until ? `UNTIL=${icsD(r.until)}T235959` : ""].filter(Boolean).join(";"));
+      if (r) L.push("RRULE:" + [`FREQ=${r.freq.toUpperCase()}`, r.interval > 1 ? "INTERVAL=" + r.interval : "", r.days && r.days.length ? "BYDAY=" + r.days.map(k => (r.freq === "weekly" ? "" : Math.ceil(fromIso(ev.date).getDate() / 7) >= 5 ? "-1" : Math.ceil(fromIso(ev.date).getDate() / 7)) + ICS_DAYS[k]).join(",") : "", r.freq === "yearly" && r.days && r.days.length ? "BYMONTH=" + (fromIso(ev.date).getMonth() + 1) : "", r.count ? "COUNT=" + r.count : "", r.until ? `UNTIL=${icsD(r.until)}T235959` : ""].filter(Boolean).join(";"));
       (ev.exdates || []).forEach(x => L.push(ev.allDay ? "EXDATE;VALUE=DATE:" + icsD(x) : "EXDATE:" + icsDT(x, ev.start)));
       if (ev.loc) L.push("LOCATION:" + icsEsc(ev.loc));
       if (ev.desc) L.push("DESCRIPTION:" + icsEsc(ev.desc));
@@ -3928,7 +4385,7 @@
       else if (key === "RRULE") {
         const p = {}; val.split(";").forEach(kv => { const [k, v] = kv.split("="); p[k] = v; });
         const fr = (p.FREQ || "").toLowerCase();
-        if (["daily", "weekly", "monthly", "yearly"].includes(fr)) cur.rrule = { freq: fr, interval: +p.INTERVAL || 1, days: fr === "weekly" && p.BYDAY ? p.BYDAY.split(",").map(x => ICS_DAYS.indexOf(x.slice(-2))).filter(x => x >= 0) : undefined, count: +p.COUNT || undefined, until: p.UNTIL ? (dt(p.UNTIL) || {}).date : undefined };
+        if (["daily", "weekly", "monthly", "yearly"].includes(fr)) cur.rrule = { freq: fr, interval: +p.INTERVAL || 1, days: fr !== "daily" && p.BYDAY ? p.BYDAY.split(",").map(x => ICS_DAYS.indexOf(x.slice(-2))).filter(x => x >= 0) : undefined, count: +p.COUNT || undefined, until: p.UNTIL ? (dt(p.UNTIL) || {}).date : undefined };
       }
     });
     closeLayer(); render();
@@ -4059,6 +4516,12 @@
     const el = e.target.closest(".cal-main [data-occ]"); if (!el) return;
     e.preventDefault(); occMenu({ getBoundingClientRect: () => ({ left: e.clientX, top: e.clientY, bottom: e.clientY }) }, el.dataset.occ);
   });
+  document.addEventListener("input", e => { // filtering the decks: the list follows each letter, the field keeps its caret
+    if (e.target.id !== "fc-q") return;
+    const pos = e.target.selectionStart; S.fcQ = e.target.value; render();
+    const q = document.getElementById("fc-q"); if (q) { q.focus(); q.setSelectionRange(pos, pos); }
+  });
+  document.addEventListener("keydown", e => { if (e.target.id === "fc-q" && e.key === "Escape" && S.fcQ) { e.preventDefault(); e.stopPropagation(); A["fc-q-clear"](); } });
   document.addEventListener("input", e => {
     if (e.target.id !== "cal-q") return;
     const pos = e.target.selectionStart; S.cal.q = e.target.value; render();
@@ -4070,7 +4533,7 @@
     else if (ed && id === "ce-freq") { syncEd(); if (ed.rrule.freq === "weekly" && !ed.rrule.days) ed.rrule.days = [fromIso(ed.date).getDay()]; redrawEd(); }
     else if (ed && id === "ce-start") { const dur = ed.end - ed.start; syncEd(); ed.end = Math.min(1440, ed.start + dur); redrawEd(); }
     else if (ed && id === "ce-date") { const span = ed.endDate ? isoDiff(ed.date, ed.endDate) : 0; syncEd(); if (span) ed.endDate = addIso(ed.date, span); if (ed.rrule && repKey(ed.rrule, ed.date) === "custom" && !S.cal.custom && ed.rrule.days && ed.rrule.days.length === 1) ed.rrule.days = [fromIso(ed.date).getDay()]; redrawEd(); }
-    else if (ed && (id === "ce-end" || id === "ce-enddate")) redrawEd();
+    else if (ed && (id === "ce-end" || id === "ce-enddate" || id === "ce-iv")) redrawEd();
     else if (id === "sp-name") { const sp = spaceById(e.target.dataset.sp), v = e.target.value.trim(); if (sp && v && v !== sp.name) { sp.name = v; render(); toast("Space renamed"); } else if (sp) e.target.value = sp.name; }
     else if (id === "calp-dur" || id === "calp-rem") { CP()[id === "calp-dur" ? "duration" : "reminder"] = +e.target.value; save(); }
     else if (id === "calp-ws" || id === "calp-we") { CP()[id === "calp-ws" ? "workStart" : "workEnd"] = inputToMin(e.target.value); render(); }
@@ -4141,7 +4604,7 @@
     "cal-rsvp": (v) => { const [key, k] = v.split("|"), o = occFind(key); if (!o) return; o.ev.rsvp = k; render(); if (calPop) calPop.innerHTML = occPopHtml(o); toast({ yes: "You're going", no: "Declined", maybe: "Maybe" }[k]); },
     "cal-task-done": (v) => { const t = todo(v); if (!t) return; t.done = !t.done; closeCalPop(true); render(); toast(t.done ? "ToDo completed" : "ToDo reopened"); },
     "cal-task-del": (v) => { closeCalPop(true); trashItem("todo", v); render(); },
-    "cal-undo": (v, el) => { if (!calUndo) return; Object.assign(D, JSON.parse(calUndo)); calUndo = null; el.closest(".toast").remove(); closeCalPop(true); render(); toast("Undone"); },
+    "cal-undo": (v, el) => { if (!calUndo) return; nbFlush(); const u = JSON.parse(calUndo); if (u.fcNew) { if (S.fcNew) Object.assign(S.fcNew, u.fcNew); delete u.fcNew; } Object.assign(D, u); calUndo = null; el.closest(".toast").remove(); closeCalPop(true); render(); toast("Undone"); },
     "cal-scope": () => { const v = layer.querySelector("input[name=scope]:checked").value, cb = S.cal.scopeCb; S.cal.scopeCb = null; closeLayer(); if (cb) cb(v); },
     "cq-type": (v) => { S.cal.ghost.type = v; redrawQuick(); },
     "cq-folder": (v, el) => folderPicker(el, S.cal.ghost.folder || null, fid => { S.cal.ghost.folder = fid; redrawQuick(); }),
@@ -4149,11 +4612,19 @@
     "cq-save": () => saveQuick(),
     "cq-more": () => { const g = S.cal.ghost, title = calPop.querySelector("#cq-title").value.trim(); openEditor(null, newEvent(g, title)); },
     "ce-save": () => saveEd(),
-    "ce-del": () => { const { d, occ } = S.cal.ed; delOcc(occ || d.id + "@" + d.date); },
+    "ce-del": () => { const { d, occ } = S.cal.ed;
+      if (d.deck && !occ) { const snap = calSnap(); D.events = D.events.filter(e => e.id !== d.id && e.of !== d.id); if (d.deck === SR_ID) D.srPrefs = Object.assign(D.srPrefs || {}, { noPlan: true }); S.cal.ed = null; closeLayer(); render(); return undoToast("Removed from the calendar", snap); } // a deck's time goes as a whole
+      delOcc(occ || d.id + "@" + d.date); },
     "ce-type": (v) => { syncEd(); const d = S.cal.ed.d; d.type = v; if (v === "focus" && !d.title) d.title = "Focus time"; redrawEd(); },
     "ce-allday": () => { syncEd(); const d = S.cal.ed.d; d.allDay = !d.allDay; delete d.endDate; if (!d.allDay && d.start == null) { d.start = 540; d.end = 540 + CP().duration; } redrawEd(); },
     "ce-multi": () => { syncEd(); const d = S.cal.ed.d; if (d.endDate) delete d.endDate; else d.endDate = addIso(d.date, 1); redrawEd(); },
-    "ce-wd": (v) => { syncEd(); const r = S.cal.ed.d.rrule, k = +v; r.days = r.days || [fromIso(S.cal.ed.d.date).getDay()]; r.days = r.days.includes(k) ? (r.days.length > 1 ? r.days.filter(x => x !== k) : r.days) : r.days.concat(k); redrawEd(); },
+    "ce-wd": (v) => { syncEd(); const d = S.cal.ed.d, r = d.rrule, k = +v; if (!r) return; // a weekday on or off; one always stays on
+      if (r.freq === "daily") Object.assign(r, { freq: "weekly", interval: 1, days: [0, 1, 2, 3, 4, 5, 6] });
+      const days = r.days && r.days.length ? r.days : [fromIso(d.date).getDay()];
+      r.days = days.includes(k) ? (days.length > 1 ? days.filter(x => x !== k) : days) : days.concat(k).sort(); S.cal.custom = true; redrawEd(); },
+    "ce-rf": (v) => { syncEd(); const d = S.cal.ed.d, r = d.rrule; if (!r || !["weekly", "monthly", "yearly"].includes(v)) return; // every week, month or year
+      if (r.freq === "daily") { r.days = [0, 1, 2, 3, 4, 5, 6]; r.interval = 1; } if (!(r.days && r.days.length)) r.days = [fromIso(d.date).getDay()];
+      r.freq = v; S.cal.custom = true; redrawEd(); },
     "ce-ends": (v) => { syncEd(); const r = S.cal.ed.d.rrule; delete r.until; delete r.count; if (v === "on") r.until = addIso(S.cal.ed.d.date, 90); if (v === "after") r.count = 10; redrawEd(); },
     "ce-guest-x": (v) => { syncEd(); S.cal.ed.d.guests = S.cal.ed.d.guests.filter(g => g.name !== v); redrawEd(); },
     "ce-meet": () => { syncEd(); S.cal.ed.d.meet = MEET(); redrawEd(); },
@@ -4182,17 +4653,17 @@
   /* ---------- render ---------- */
   function render() {
     nbFlush(); // the note being written is saved before the page is drawn again
-    spaceSync(); syncDone(); learnSync();
+    spaceSync(); syncDone(); learnSync(); deckEvSync();
     document.documentElement.setAttribute("data-theme", S.theme);
     if (!D.boards) { initBoards(); spaceSync(); }
     const rm = routeMod(S.route); if (rm && S.space && !modOn(S.space, rm)) S.route = "pin/inbox";
     // Start is a page of its own over the full width: no rail, no sidebar; settings and every page in a space have both
-    const parts = S.route.split("/"), start = !S.space && parts[0] !== "settings", prod = parts[0] === "settings" ? "settings" : start ? "start" : areaNow();
+    const parts = S.route.split("/"), focus = parts[0] === "wiki" && parts[1] === "flashcards" && parts[3] === "new" && D.decks.some(k => k.id === parts[2]), start = !S.space && parts[0] !== "settings", prod = parts[0] === "settings" ? "settings" : start ? "start" : areaNow();
     const view = { start: viewStart, pin: viewPinned, folder: p => viewFolder(p[1]), plan: viewPlan, work: viewWork, wiki: viewWiki, files: viewFiles, ai: viewAI, settings: viewSettings }[parts[0]] || viewWork;
     const scrollEl = root.querySelector(".content .scroll"), keep = scrollEl ? scrollEl.scrollTop : 0, keepL = scrollEl ? scrollEl.scrollLeft : 0, sameRoute = root.dataset.route === S.route;
     const oldSb = root.querySelector(".sidebar"), sbKeep = oldSb && oldSb.dataset.prod === prod ? oldSb.scrollTop : 0;
     const folds = {}; root.querySelectorAll("[data-fold]").forEach(el => folds[el.dataset.fold] = el.classList.contains("open") || el.classList.contains("closed"));
-    root.innerHTML = scoped(() => `<div class="app${start ? " no-rail" : ""}${S.asst.open ? " with-asst" : ""}">${topbar(start)}${start ? "" : rail(prod)}<div class="frame">${start ? "" : `<aside class="sidebar${S.collapsed ? " collapsed" + (sbPeek ? " peek is-held" : "") : ""}" data-prod="${prod}">${prod === "settings" ? sidebarSettings() : sidebarArea(prod)}</aside>${S.collapsed ? "" : `<div class="sb-resize" title="Drag to resize · double-click for the default width" aria-hidden="true"></div>`}`}<main class="content">${view(parts)}</main>${panelHtml()}</div>${S.asst.open ? assistant() : ""}</div>`);
+    root.innerHTML = scoped(() => `<div class="app${start || focus ? " no-rail" : ""}${focus ? " is-focus" : ""}${S.asst.open ? " with-asst" : ""}">${focus ? "" : topbar(start)}${start || focus ? "" : rail(prod)}<div class="frame">${start || focus ? "" : `<aside class="sidebar${S.collapsed ? " collapsed" + (sbPeek ? " peek is-held" : "") : ""}" data-prod="${prod}">${prod === "settings" ? sidebarSettings() : sidebarArea(prod)}</aside>${S.collapsed ? "" : `<div class="sb-resize" title="Drag to resize · double-click for the default width" aria-hidden="true"></div>`}`}<main class="content">${view(parts)}</main>${panelHtml()}</div>${S.asst.open ? assistant() : ""}</div>`);
     root.dataset.route = S.route;
     root.querySelectorAll("[data-fold]").forEach(el => {
       const cls = el.classList.contains("tree") ? "open" : "closed", now = el.classList.contains(cls), was = folds[el.dataset.fold];
@@ -4228,7 +4699,7 @@
     const pg = pageOf(route);
     if (p === "settings") { if (S.curProd !== "settings") S.prodBack = S.curProd; S.curProd = "settings"; S.lastRoute.settings = route; }
     else if (S.curProd === "settings") S.curProd = S.prodBack || "plan"; // leaving settings brings back the area from before
-    if (pg && !D.nav.pinned.includes(pg.k)) { S.curProd = pg.area; S.lastRoute[pg.area] = route; } // a pinned page keeps the area you are in
+    if (pg && !D.nav.pinned.includes(pg.k)) { S.curProd = pg.area; S.lastRoute[pg.area] = route.replace(/^(wiki\/flashcards\/[^/]+)\/new$/, "$1"); } // a pinned page keeps the area you are in; New cards opens only from its button, so coming back to Learn shows the deck
     if (pg && pg.kids && route !== pg.r) S.openFolders.add("x-" + pg.k); // a sub-page shows inside its page
     if (S.space && p !== "settings") S.spaceAt[S.space] = route;
     if (p === "folder") { revealFolder(route.split("/")[1]); if (route !== S.route) S.ftab = "list"; }
@@ -4406,7 +4877,7 @@
       <div class="nd-types" role="radiogroup" aria-label="Type">${types.map(([t, icon, label], n) => `<button class="nd-type${d.t === t ? " on" : ""}" role="radio" aria-checked="${d.t === t}" data-a="nd-type:${t}" title="${label}  ·  Alt ${n + 1}">${ic(icon, 14)}${label}</button>`).join("")}</div>
       <div class="db">${file || d.t === "sticky" ? "" : `<input class="big" id="dtitle" placeholder="${NEW_PH[d.t]}" autocomplete="off" value="${esc(d.name)}">`}${createBody()}${["todo", "goal", "folder"].includes(d.t) ? "" : `<div class="nd-chips">${tagChip("d-tags", d.tags)}</div>`}</div>
       <div class="df">${d.t === "event" ? `<button class="btn sm" data-a="nd-evmore">More options…</button>` : ""}${d.t === "todo" ? `<span class="nd-more"><button class="switch${d.more ? " on" : ""}" data-a="d-more" role="switch" aria-checked="${!!d.more}"></button>Create more</span>` : ""}<span style="flex:1"></span>
-        <button class="btn primary" data-a="create">${file ? "Choose files…" : "Create " + what + " " + kbd([MOD, "⏎"])}</button></div></div>`;
+        <button class="btn primary" data-a="create">${file ? "Choose files…" : "Create " + what}</button></div></div>`;
   }
   function syncCreate() {
     const d = S.draft, v = id => { const el = layer && layer.querySelector("#" + id); return el ? el.value : null; };
@@ -4518,7 +4989,7 @@
       { icon: "tag", label: "Tags" + ((x.tags || []).length ? "  ·  " + x.tags.join(", ") : "") + "…", run: () => tagPicker(el, x.tags || [], tags => { tagsSet(x, tags); if ("updated" in x) x.updated = "now"; render(); }) },
       { icon: "star", color: x.starred ? "var(--hl)" : "", label: x.starred ? "Unstar" : "Star", run: () => { x.starred = !x.starred; render(); } },
       ...(t === "todo" ? [{ icon: x.done ? "circle" : "circle-check", label: x.done ? "Mark as open" : "Mark as done", run: () => { x.done = !x.done; render(); } }] : []),
-      ...(t === "deck" ? [{ icon: "repeat", label: "Review schedule  ·  " + srLabel(x) + "…", run: () => deckSrMenu(el, x) }] : []),
+      ...(t === "deck" ? [{ icon: "calendar-clock", label: deckEv(x.id) ? "Schedule  ·  " + planShort(deckEv(x.id)) + "…" : "Schedule…", run: () => openPlan(x.id) }] : []),
       "-",
       { icon: "trash-2", color: "var(--danger)", label: "Move to trash", run: () => { const here = S.route === T.route(x) && (T.fam === "content" || t === "board"); trashItem(t, id); here ? go(t === "board" ? "plan/boards" : t === "note" ? "work/notes" : t === "sticky" ? "work/stickies" : t === "canvas" ? "work/canvas" : t === "chat" ? "ai/new" : t === "file" ? "files/trash" : S.lastRoute[S.curProd] || "pin/inbox") : render(); } },
     ]);
@@ -5091,10 +5562,21 @@
     "tl-cl": (v, el) => openMenu(el, (tlClusters[+v] || []).map(p => ({ icon: p.k === "todo" ? (p.x.done ? "circle-check" : "circle") : p.k === "event" ? "calendar" : "repeat", label: tlTip(p).split("\n")[0], run: () => { const [n, arg] = tlAct(p).split(/:(.*)/); A[n](arg, el); } }))),
     // the folder's own page, on its Timeline tab
     "tl-show": (v) => { if (!folder(v)) return; if (S.route !== "folder/" + v) go("folder/" + v); S.ftab = modOn(folder(v).space, "projects") ? "timeline" : "list"; render(); },
-    "deck-sr": (v, el) => { const k = D.decks.find(x => x.id === v); k && deckSrMenu(el, k); },
-    // pick a folder for a deck; its reviews then show on that folder's timeline
+    "deck-plan": (v) => openPlan(v), // a deck, or spaced repetition, in the calendar
+    "sr-remove": (v) => { const k = find("deck", v); if (!k) return; const n = k.cards.length; // asks first; the cards keep what was learned
+      confirmDelete(`Remove ${k.name} from spaced repetition?`, `Its ${n} ${n === 1 ? "card stops" : "cards stop"} coming up here. What you have learned so far is kept, so you can add the deck again later.`,
+        () => { const snap = JSON.stringify({ decks: D.decks }); k.spaced = false; render(); undoToast(k.name + " is out of spaced repetition", snap); }, "Remove"); },
+    "plan-learn": (v) => { closeCalPop(true); if (v === SR_ID) return A["sr-learn"](); A.study(v); }, // from its time in the calendar
+    "pl-suggest": () => { syncEd(); const d = S.cal.ed && S.cal.ed.d; if (!d) return; const g = srSuggest(); d.rrule = g.rrule; S.cal.custom = false; if (d.allDay) { d.allDay = false; d.start = 1080; } d.end = Math.min(1440, d.start + g.min); redrawEd(true); },
+    "sr-method": (v) => { D.srPrefs = Object.assign(D.srPrefs || {}, { method: v === "sr" ? "sr" : "phase6" }); render(); },
+    "deck-spaced": (v) => { const k = find("deck", v); if (!k) return; const snap = JSON.stringify({ decks: D.decks }); k.spaced = !k.spaced; // a deck in spaced repetition: its cards come on that page
+      const auto = k.spaced && !deckEv(SR_ID) && !(D.srPrefs && D.srPrefs.noPlan); if (auto) D.events.push(planDraft(SR_ID)); // spaced repetition is in the calendar from the start
+      render();
+      if (auto) toast("Spaced repetition is in your calendar: " + planShort(deckEv(SR_ID)));
+      else if (!k.spaced && S.route === "wiki/flashcards/" + SR_ID) undoToast(k.name + " is out of spaced repetition", snap); },
+    // pick a folder for a deck; its time in the calendar then shows on that folder's timeline
     "deck-folder": (v, el) => { const k = D.decks.find(x => x.id === v); if (!k) return;
-      folderPicker(el || document.querySelector(".content .ph"), k.folder || null, fid => { k.folder = fid; k.sr.on = true; if (k.sr.next < TODAY_ISO) k.sr.next = TODAY_ISO; if (fid) revealFolder(fid); render(); toast(fid ? `${k.name} reviews now show on ${folderName(fid)}` : `${k.name} removed from its folder`); }); },
+      folderPicker(el || document.querySelector(".content .ph"), k.folder || null, fid => { k.folder = fid; if (fid) revealFolder(fid); render(); toast(fid ? `${k.name} is now in ${folderName(fid)}` : `${k.name} removed from its folder`); }); },
     qc: (v, el) => quickCreate(el, v || ctxFolder()),
     qcfam: (v, el) => { const [fam, fid] = v.split("|"); quickCreate(el, fid, [fam]); },
     close: () => closeLayer(),
@@ -5122,15 +5604,25 @@
     "todo-done": (v) => { const t = todo(v); if (!t) return; t.done = !t.done; closeLayer(); render(); toast(t.done ? "ToDo done" : "ToDo reopened"); },
     toast: (v) => toast(v),
     upload: () => pickFiles(ctxFolder()),
-    study: (v) => { const k = find("deck", v); if (!k) return; if (!k.cards.length) { toast("This deck has no cards yet"); return go("wiki/flashcards/" + v); }
-      S.study = { deck: v, i: 0, flipped: false, good: 0, started: Date.now() }; go("wiki/flashcards/" + v + "/study"); },
-    "deck-new": () => { const F = deckFilter(); openCreate({ t: "deck", folder: F.folder && F.folder !== "none" ? F.folder : null }); },
-    "deck-f-folder": (v, el) => { const F = deckFilter(); folderPickMenu(el, F.folder, id => { F.folder = id; deckFSet(); }); },
-    "deck-f-src": (v, el) => { const F = deckFilter(), item = ([k, l, i]) => ({ icon: i, label: l, check: F.src === k, run: () => { F.src = k; deckFSet(); } }); openMenu(el, [item(DECK_SRC[0]), "-", ...DECK_SRC.slice(1).map(item)]); },
-    "deck-f-reset": () => { Object.assign(deckFilter(), { folder: "", src: "" }); deckFSet(); },
-    "dk-new": (v) => { S.dkEdit = "new:" + v; render(); dkFocus(); },
-    "dk-edit": (v) => { const [id, i] = v.split("|"), k = find("deck", id), c = k && k.cards[+i]; if (!c || c.note) return; c.id = c.id || uid("c"); S.dkEdit = c.id; render(); dkFocus(); },
+    study: (v) => { const k = find("deck", v); if (!k) return; if (!k.cards.length) { toast("This deck has no cards yet"); return go("wiki/flashcards/" + v); } A["st-start"](v + "|" + (k.spaced && k.cards.some(stDue) ? "learn" : "practice")); },
+    "st-start": (v) => { const [id, mode] = v.split("|"), k = find("deck", id); if (!k || !k.cards.length) return; const m = mode === "learn" && !(k.spaced && k.cards.some(stDue)) ? "practice" : mode; if (m !== mode && k.spaced) toast("No cards are due: practicing all of them"); stBegin(k, m); go("wiki/flashcards/" + k.id + "/study"); },
+    "deck-new": () => { const m = /^wiki\/flashcards\/folder\/([^/]+)/.exec(S.route); openCreate({ t: "deck", folder: m && folder(m[1]) ? m[1] : null }); }, // in the folder open among the decks
+    "fc-learn": (v) => { const g = fcScope(v); if (!g) return; if (!fcCards(g.decks)) return toast("There are no cards in here yet"); stBegin(v, "practice"); go(g.route); }, // a folder with all below it, or every deck
+    "fc-q-clear": () => { S.fcQ = ""; render(); const i = document.getElementById("fc-q"); i && i.focus(); },
+    "fc-f-clear": () => { S.fcQ = ""; Object.assign(fcFilter(), { tags: [], plan: "" }); fcFSet(); },
+    "fc-f-tag": (v, el) => { const F = fcFilter(), used = [...new Set(D.decks.flatMap(k => k.tags || []))].filter(n => tagFind(n)).sort((a, b) => a.localeCompare(b)); // any of the ticked tags
+      if (!used.length) return toast("No deck has a tag yet: add tags in a deck's menu");
+      openMenu(el, [{ icon: "tag", label: "Any tag", check: !F.tags.length, run: () => { F.tags = []; fcFSet(); } }, "-",
+        ...used.map(n => ({ lead: `<span class="tg-ld"><span class="dot" style="background:${tagColor(n)}"></span></span>`, label: n, check: F.tags.includes(n), run: () => { F.tags = F.tags.includes(n) ? F.tags.filter(x => x !== n) : [...F.tags, n]; fcFSet(); } }))]); },
+    "fc-f-plan": (v, el) => { const F = fcFilter(), item = ([k, l, i]) => ({ icon: i, label: l, check: F.plan === k, run: () => { F.plan = k; fcFSet(); } }); openMenu(el, [item(FC_PLAN[0]), "-", ...FC_PLAN.slice(1).map(item)]); },
+    "dk-edit": (v) => { const [id, i] = v.split("|"), k = find("deck", id), c = k && k.cards[+i]; if (!c || c.note) return; c.id = c.id || uid("c"); if (c.html || c.qhtml) return fcnEditCard(k, c); S.dkEdit = c.id; render(); dkFocus(); },
     "dk-x": () => { S.dkEdit = null; render(); },
+    "fcn-open": (v) => { const k = find("deck", v); if (!k) return; const F = fcnState(k); if (F.edit) fcnStopEdit(); F.added = []; F.fresh = null; S.dkEdit = null; go("wiki/flashcards/" + k.id + "/new"); fcnFocus(!!F.qh && !F.ah); },
+    "fcn-add": () => fcnAdd(),
+    "fcn-edit": (v) => { const k = fcnDeck(), F = S.fcNew, x = k && k.cards.find(y => y.id === v); if (!x || !F) return; fcnTake(); if (!F.edit) F.keep = { qh: F.qh, ah: F.ah }; F.edit = x.id; F.qh = fcnSideHtml(x, "q"); F.ah = fcnSideHtml(x, "a"); F.fresh = null; render(); fcnFocus(); },
+    "fcn-cancel": () => { const F = S.fcNew, k = fcnDeck(); if (!F) return; fcnTake(); const back = F.from === "deck"; fcnStopEdit(); if (back && k) return go("wiki/flashcards/" + k.id); render(); fcnFocus(); },
+    "fcn-del": (v) => { const k = fcnDeck(), F = S.fcNew; if (!k || !F) return; fcnTake(); const snap = JSON.stringify({ decks: D.decks }); k.cards = k.cards.filter(x => x.id !== v); let back = false; if (F.edit === v) { back = F.from === "deck"; fcnStopEdit(); } F.fresh = null; if (back) go("wiki/flashcards/" + k.id); else { render(); fcnFocus(); } undoToast("Card deleted", snap); },
+    "fcn-done": () => { const k = fcnDeck(), F = S.fcNew; if (!k || !F) return; const was = F.edit, kept = fcnAdd(true); if (F.edit) fcnStopEdit(); F.added = []; F.fresh = null; go("wiki/flashcards/" + k.id); if (kept) toast(was ? "Card saved" : "Card added"); },
     "dk-save": () => { const f = document.querySelector("[data-dk-form]"); if (!f) return;
       const [id, cid] = f.dataset.dkForm.split("|"), k = find("deck", id); if (!k) return;
       const qi = f.querySelector(".dk-f-q"), ai = f.querySelector(".dk-f-a"), q = qi.value.trim(), a = ai.value.trim();
@@ -5140,10 +5632,14 @@
     "dk-del": (v) => { const [id, cid] = v.split("|"), k = find("deck", id); if (!k) return; k.cards = k.cards.filter(c => c.id !== cid); S.dkEdit = null; render(); toast("Card deleted"); },
     "fc-bin": () => { const els = fcBinFor; fcBinHide(); if (els && els[0].isConnected) fcDelete(els); },
     "note-set": (v, el) => { const n = D.notes.find(x => x.id === v); if (n) noteSettings(el, n); },
-    flip: () => { S.study.flipped = !S.study.flipped; render(); },
-    rate: (v) => { const k = D.decks.find(x => x.id === S.study.deck), card = k.cards[S.study.i]; card.known = v === "good"; if (v === "good") S.study.good++; S.study.i++; S.study.flipped = false; k.last = "now";
-      if (S.study.i >= k.cards.length) { logLearning("study", k.name, S.study.good, k.cards.length); deckReviewed(k, S.study.good, k.cards.length, S.study.started ? Math.max(1, Math.round((Date.now() - S.study.started) / 1000)) / 60 : k.cards.length); }
-      render(); },
+    "st-flip": () => { const st = S.study; if (!st.cur || st.phase !== "ask") return; stTake(); st.phase = "shown"; st.copy = ""; st.left = false; render(); },
+    "st-go": () => { const st = S.study, { k, c } = stRef(st.cur); if (!c || st.phase !== "shown") return; stTake();
+      const ok = !!st.typed.trim() && stRight(st.typed, c.a); if (!ok && stCopyState(st.copy, c.a) !== "is-ok") { const f = document.querySelector(".st-copy"); if (f) { f.focus(); f.classList.remove("is-shake"); void f.offsetWidth; f.classList.add("is-shake"); } return; }
+      stNext(ok ? (stMethod() === "sr" ? 3 : 2) : 1); },
+    "st-rate": (v) => { const st = S.study, { k } = stRef(st.cur), g = +v; if (!k || st.phase !== "shown" || !(g >= 1 && g <= (stMethod() === "sr" ? 4 : 2))) return; stNext(g); },
+    "sr-learn": () => { if (!srDue().length) return toast("Nothing is due right now"); stBegin(SR_ID, "learn"); go("wiki/flashcards/" + SR_ID + "/study"); },
+    "st-type": () => { const P = stPrefs(); stTake(); P.typeOut = !P.typeOut; S.study.left = false; render(); },
+    "st-mini": (v, el) => { const st = S.study, i = +v; el.classList.toggle("open"); st.open = el.classList.contains("open") ? [...new Set([...st.open, i])] : st.open.filter(x => x !== i); },
     pick: (v) => { const p = S.practice; if (p.picked !== null) return; p.picked = +v; if (p.qs[p.i].options[p.picked] === p.qs[p.i].a) p.score++; render(); },
     "practice-next": () => { const p = S.practice; p.i++; p.picked = null; if (p.i >= p.qs.length) logLearning("practice", "Mixed decks", p.score, p.qs.length); render(); },
     "dump-deck": (v) => { S.dump = { deck: v, text: "", result: null }; render(); },
@@ -5318,8 +5814,19 @@
     if (!el) return;
     e.stopPropagation();
     const a = el.dataset.a, k = a.indexOf(":"), name = k < 0 ? a : a.slice(0, k), val = k < 0 ? undefined : a.slice(k + 1);
+    const sw = el.getAttribute("role") === "switch" ? swState(el) : null;
     A[name] && A[name](val, el);
+    if (sw !== null) swGlide(el, a, sw);
   });
+  // a switch is the button itself or a switch inside a button that says role="switch"
+  const swKnob = el => el.classList.contains("switch") ? el : el.querySelector(".switch");
+  const swState = el => { const k = swKnob(el); return k ? k.classList.contains("on") : null; };
+  function swGlide(old, a, was) {
+    const run = () => { const el = old.isConnected ? null : [...document.querySelectorAll('[role="switch"]')].find(x => x.dataset.a === a), k = el && swKnob(el);
+      if (!k) return !!el; const now = k.classList.contains("on"); if (now === was) return true;
+      k.classList.add("sw-hold"); k.classList.toggle("on", was); void k.offsetWidth; k.classList.remove("sw-hold"); k.classList.toggle("on", now); return true; };
+    if (!old.isConnected && !run()) requestAnimationFrame(run); // drawn again later, as some dialogs are
+  }
 
   // right-click on any element or folder opens its actions menu (text fields keep the browser menu); so does a page in the sidebar,
   // a card or a board
@@ -5752,7 +6259,8 @@
     if (e.target.closest && e.target.closest("[data-dk-form]")) { // a card on a deck page: Enter goes to the back, Ctrl/Cmd+Enter saves, Esc cancels
       if (e.key === "Escape") { e.preventDefault(); A["dk-x"](); return; }
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); A["dk-save"](); return; }
-      if (e.key === "Enter" && !e.shiftKey && e.target.classList.contains("dk-f-q")) { e.preventDefault(); e.target.closest("[data-dk-form]").querySelector(".dk-f-a").focus(); return; }
+      if (e.key === "Enter" && !e.shiftKey && e.target.classList.contains("dk-f-a")) { e.preventDefault(); A["dk-save"](); return; }
+      if (e.key === "Enter" && !e.shiftKey && e.target.classList.contains("dk-f-q")) { e.preventDefault(); const t = e.target.closest("[data-dk-form]").querySelector(".dk-f-a"); t.focus(); t.setSelectionRange(t.value.length, t.value.length); return; } // the caret at the end of the back
     }
     if (e.key === "Escape" && /^folder-name:/.test((e.target.dataset && e.target.dataset.edit) || "")) { const f = folder(e.target.dataset.edit.split(":")[1]); if (f) e.target.textContent = f.name; e.target.blur(); return; }
     if (e.key === "Escape") { if (menuEl) closeMenu(); else if (layer) closeLayer(); else if (calPop) closeCalPop(); else if (typing) e.target.blur(); else if (S.panel) closePanel(); return; }
@@ -5792,10 +6300,6 @@
     if (!typing && !layer && fxKey(e)) { e.preventDefault(); return; }
     if (typing || layer || e.metaKey || e.ctrlKey || e.altKey) return;
     if (S.route === "pin/calendar" && calKey(e)) return;
-    if (/^wiki\/flashcards\/[^/]+\/study$/.test(S.route) && S.study.deck) {
-      if (e.key === " ") { e.preventDefault(); A.flip(); return; }
-      if (S.study.flipped && (e.key === "1" || e.key === "2")) { A.rate(e.key === "1" ? "again" : "good"); return; }
-    }
     if (S.route === "wiki/practice/test" && S.practice) {
       const n = "abcd".indexOf(e.key.toLowerCase()); if (n >= 0 && S.practice.picked === null && S.practice.qs[S.practice.i]) { A.pick(n); return; }
       if (e.key === "Enter" && S.practice.picked !== null) { A["practice-next"](); return; }
