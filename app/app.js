@@ -71,8 +71,10 @@
     draft: null, // ToDo being created in the dialog
     fdraft: null, // folder being created or edited in the settings dialog
     ftab: "list", // the folder page shows its lists, or (from "…") the folder's timeline
+    fxQ: {}, fxQOpen: new Set(), // a folder's boxes: what is typed in each search, and the boxes whose search is open
     prefs: { notifications: true, digest: false, autoAssign: true, publicLinks: false },
     chatSeq: 3,
+    ai: { busy: null, ctl: null, ready: null, model: "", draft: "", slash: null }, // the AI chat: the chat answering now, its stop, is a key there
     study: { deck: null }, // a round of learning a deck: see stBegin
     dkEdit: null, // the card being changed on a deck page: its id
     fcNew: null, // the New cards page: { deck, qh, ah (what is written on each side), added (ids of cards made on this visit), edit (a card being changed), keep (the draft meanwhile), from ("deck" when the deck page sent it) }
@@ -209,9 +211,9 @@
   const modHere = m => S.space ? modOn(S.space, m) : D.spaces.some(s => s.mods.includes(m)); // on Start: in any space
   const tplOf = mods => SPACE_TPLS.find(t => t.mods.length === mods.length && t.mods.every(m => mods.includes(m)));
   // the module of a page, an element type and a data list (none: the core)
-  const routeMod = r => { const [p, a] = r.split("/"); return p === "wiki" ? "learn" : (p === "ai" && a !== "home") || (p === "files" && a === "kb") ? "ai" : p === "work" && a === "canvas" ? "canvas" : p === "plan" ? { timelines: "projects", roadmap: "projects", goals: "boards", boards: "boards", time: "time" }[a || "timelines"] || null : null; };
-  const TYPE_MOD = { goal: "boards", board: "boards", deck: "learn", canvas: "canvas", chat: "ai" };
-  const LIST_MOD = { horizons: "boards", boards: "boards", decks: "learn", canvases: "canvas", chats: "ai", timeLog: "time" };
+  const routeMod = r => { const [p, a] = r.split("/"); return p === "wiki" ? "learn" : p === "files" && a === "kb" ? "ai" : p === "work" && a === "canvas" ? "canvas" : p === "plan" ? { timelines: "projects", roadmap: "projects", goals: "boards", boards: "boards", time: "time" }[a || "timelines"] || null : null; };
+  const TYPE_MOD = { goal: "boards", board: "boards", deck: "learn", canvas: "canvas" };
+  const LIST_MOD = { horizons: "boards", boards: "boards", decks: "learn", canvases: "canvas", timeLog: "time" };
   // keep `space` right on everything before each render: a folder follows its top folder, an element its folder, a ToDo's time block
   // its ToDo, tracked time what it was tracked on; whatever has none yet was just made, so it belongs to the open space
   // (on Start: the space opened last).
@@ -290,12 +292,12 @@
     { k: "recent", area: "files", r: "files/recent", icon: "clock", label: "Recent" },
     { k: "starred", area: "files", r: "files/starred", icon: "star", label: "Starred" },
     { k: "trash", area: "files", r: "files/trash", icon: "trash-2", label: "Trash", count: () => D.trash.length },
-    { k: "ai", area: "ai", r: "ai/home", icon: "sparkles", label: "AI" },
+    { k: "ai", area: "ai", r: "ai/home", icon: "square-pen", label: "New chat", act: r => r === "ai/home" || r === "ai/new" },
   ];
   const NAV_DEFAULT = () => ({ pinned: ["inbox", "calendar", "todos"], hidden: [], order: {} });
   D.nav = Object.assign(NAV_DEFAULT(), D.nav);
   const pageByKey = k => PAGES.find(p => p.k === k);
-  const pageOf = r => PAGES.find(p => r === p.r || r.startsWith(p.r + "/")) || (r.startsWith("files/file/") ? pageByKey("files") : null);
+  const pageOf = r => PAGES.find(p => r === p.r || r.startsWith(p.r + "/")) || (r.startsWith("files/file/") ? pageByKey("files") : r.startsWith("ai/") ? pageByKey("ai") : null);
   const pageOn = p => !p.mod || (S.space ? modOn(S.space, p.mod) : modHere(p.mod));
   const pinnedPages = (all = false) => D.nav.pinned.map(pageByKey).filter(p => p && (all || pageOn(p)));
   // an area's pages in their order; without `all` only those the sidebar shows (switched on, not pinned, not hidden)
@@ -374,6 +376,7 @@
         <button class="ib compose" data-a="qc" title="New  ${MOD}+C">${ic("square-pen")}</button>
       </div><div class="sb-group pinned" data-navgrp="pinned">${pinnedPages().map(navRow).join("")}</div></div>
       ${list.length ? `<div class="sb-group" data-navgrp="${a}">${list.map(navRow).join("")}</div>` : ""}
+      ${a === "ai" ? section("chats", "Chats", aiChatList(), `<span class="ib sm sec-act" data-a="go:ai/home" title="New chat">${ic("plus", 14)}</span>`) : ""}
       ${section("folders", "Folders", folderForest(), FOLDERS_SEC_ACT, "files/folders")}
       ${sbFoot()}`;
   }
@@ -874,7 +877,8 @@
     if (!fid) f.space = sp; else revealFolder(fid);
     D.folders.push(f); fxRename(f.id);
   }
-  const FX_MAX = 7; // what a box on a folder page shows before "Show more"
+  const FX_MAX = 7;
+  S.fxOrd = store.get("fxOrd", {}); // per kind: "name", "next" (what is coming first) or "late" (what is overdue first) // what a box on a folder page shows before "Show more"
   // an event still ahead: the day it (next) happens, today while it has not ended; null once it is over
   function evAhead(ev) {
     const now = nowMin(), span = ev.endDate ? isoDiff(ev.date, ev.endDate) : 0;
@@ -889,7 +893,7 @@
     const done = e => e.t === "todo" && !!e.x.done; // ToDos that are done go last
     const items = fxItems(fid).sort((a, b) => (fid ? done(a) - done(b) : 0) || byName(fxName(a.t, a.x), fxName(b.t, b.x)));
     // by kind: a group per kind, folders first; by name: folders on top, then everything else in one list
-    const groups = S.fsort === "name" ? [["", subs.concat(items)]] : [["folder", subs], ...TYPE_KEYS.map(t => [t, items.filter(i => i.t === t)])].filter(g => g[1].length);
+    const groups = !fid && S.fsort === "name" ? [["", subs.concat(items)]] : [["folder", subs], ...TYPE_KEYS.map(t => [t, items.filter(i => i.t === t)])].filter(g => g[1].length);
     const key = e => e.t + ":" + e.x.id, ren = e => e.t === "folder" && S.frename === e.x.id;
     const sub = ({ t, x }) => t === "folder" ? (n => n + (n === 1 ? " item" : " items"))(fxCount(x)) : t === "sticky" ? "" : itemDetail(t, x);
     const small = ({ t, x }) => t === "folder" ? folderIcon(x, 16) : t === "sticky" ? ic("sticky-note", 16, stkCol(x)[1]) : ic(TYPES[t].icon(x), 16, "var(--text-secondary)");
@@ -909,38 +913,60 @@
       return gh + (closed ? "" : list ? `<div class="fx-list">${es.map(row).join("")}</div>` : `<div class="fx-grid">${es.map(tile).join("")}</div>`);
     }).join("");
     const more = S.fxMore = S.fxMore || new Set();
-    const t0 = S.fsort !== "name"; // by kind: the box says the kind, by name each row does
-    const brow = (e, s) => `<div class="fx-brow${cls(e)}" ${attrs(e)}><span class="fx-bi">${e.t === "todo" ? `<button class="todo-ck${e.x.done ? " on" : ""}" ${tick(e.x)}>${e.x.done ? ic("check", 11) : ""}</button>` : small(e)}</span><span class="fx-bt">${name(e)}<span class="fx-bs">${[!t0 && (e.t === "folder" ? "Folder" : TYPES[e.t].label), s || sub(e)].filter(Boolean).join(" · ")}</span></span>
+    const t0 = !!fid || S.fsort !== "name"; // by kind: the box says the kind, by name each row does
+    const brow = (e, s, c = "") => `<div class="fx-brow${cls(e)}${c}" ${attrs(e)}><span class="fx-bi">${e.t === "todo" ? `<button class="todo-ck${e.x.done ? " on" : ""}" ${tick(e.x)}>${e.x.done ? ic("check", 11) : ""}</button>` : small(e)}</span><span class="fx-bt">${name(e)}<span class="fx-bs">${[!t0 && (e.t === "folder" ? "Folder" : TYPES[e.t].label), s || sub(e)].filter(Boolean).join(" · ")}</span></span>
       <button class="ib sm" data-a="${e.t === "folder" ? "fmenu:" + e.x.id : "imenu:" + e.t + "|" + e.x.id}" title="More">${ic("ellipsis", 14)}</button></div>`;
     // up to FX_MAX of a list and its "Show more"; k names the list, so it stays open
-    const part = (k, es, subOf) => {
-      const need = es.findIndex(e => ren(e) || S.fsel === key(e)) >= FX_MAX, open = more.has(k) || need, hidden = es.length - FX_MAX;
+    const part = (k, es, subOf, clsOf, all) => {
+      const need = es.findIndex(e => ren(e) || S.fsel === key(e)) >= FX_MAX, open = all || more.has(k) || need, hidden = all ? 0 : es.length - FX_MAX;
       const shown = open || hidden <= 0 ? es : es.slice(0, FX_MAX);
-      return (list ? `<div class="fx-blist">${shown.map(e => brow(e, subOf && subOf(e))).join("")}</div>` : `<div class="fx-grid">${shown.map(tile).join("")}</div>`)
+      return (list ? `<div class="fx-blist">${shown.map(e => brow(e, subOf && subOf(e), clsOf ? clsOf(e) : "")).join("")}</div>` : `<div class="fx-grid">${shown.map(tile).join("")}</div>`)
         + (hidden > 0 ? `<button class="fx-more" data-a="fx-more:${k}" aria-expanded="${open}">${open ? "Show less" : `Show ${hidden} more`}${ic(open ? "chevron-up" : "chevron-down", 14)}</button>` : "");
     };
-    // ToDos, events and goals: one box, two lists side by side, what is still ahead on the left, what is behind on the right
+    // ToDos and goals: one box, two lists side by side, what is still open on the left, what is done on the right
     const SPLIT = {
-      todo: [["Open", "circle", "Nothing open"], ["Done", "circle-check", "Nothing done yet"], e => !e.x.done],
-      event: [["Upcoming", "calendar-clock", "Nothing coming up"], ["Past", "history", "No past events"], e => evAhead(e.x) != null],
-      goal: [["Open", "goal", "No open goals"], ["Reached", "flag", "No goal reached yet"], e => !goalDone(e.x)],
+      todo: [["Open", "Nothing open"], ["Done", "Nothing done yet"], e => !e.x.done],
+      goal: [["Open", "No open goals"], ["Reached", "No goal reached yet"], e => !goalDone(e.x)],
+    };
+    // what has a date can be ordered by it: open ToDos and open goals by when they are due, subfolders by their target,
+    // decks by their next learning time. "Upcoming first": the next first, then what is overdue (the latest first);
+    // "Overdue first": the longest overdue first, then what is coming; without a date last, by name
+    const whenOf = { todo: x => dueIso(x), goal: x => x.target || null, folder: x => { const p = x.project && projTime(x); return p ? iso(p.date) : null; }, deck: x => { const ev = deckEv(x.id); return ev ? evAhead(ev) : null; } };
+    const byWhen = (t, l) => {
+      const m = S.fxOrd[t]; if (!whenOf[t] || !m || m === "name") return l;
+      const d = new Map(l.map(e => [e, whenOf[t](e.x)])), asc = (a, b) => d.get(a).localeCompare(d.get(b));
+      const up = l.filter(e => d.get(e) && d.get(e) >= TODAY_ISO).sort(asc), late = l.filter(e => d.get(e) && d.get(e) < TODAY_ISO).sort(asc), none = l.filter(e => !d.get(e));
+      return (m === "late" ? late.concat(up) : up.concat(late.reverse())).concat(none);
     };
     const addBtn = (t, act) => act ? `<button class="ib sm" data-a="${act}" title="New ${t === "folder" ? "folder" : t === "todo" ? "ToDo" : TYPES[t].label.toLowerCase()}${fid ? " here" : ""}">${ic("plus", 14)}</button>` : "";
-    const box = (title, n, acts, inner, cls = "") => `<section class="ibx-card fx-box${cls}"><div class="ibx-card-h"><h2 class="ibx-h2">${title}</h2><span class="ibx-n">${n}</span><span class="ibx-acts">${acts}</span></div>${inner}</section>`;
+    const box = (title, n, acts, inner, cls = "", lead = "") => `<section class="ibx-card fx-box${cls}"><div class="ibx-card-h"><h2 class="ibx-h2">${title}</h2><span class="ibx-n">${n}</span>${lead}<span class="ibx-acts">${acts}</span></div>${inner}</section>`;
     const boxFor = ([t, es]) => {
-      const k = (fid || "") + ":" + (t || "all"), sp = t0 && SPLIT[t];
+      const k = (fid || "") + ":" + (t || "all"), sp = t0 && SPLIT[t], title = t === "folder" ? "Folders" : t ? TYPES[t].plural : "Everything", what = t === "todo" ? "ToDos" : title.toLowerCase();
       const add = t === "folder" ? `fx-newfolder:${fid || ""}` : t && (t === "chat" || NEW_TYPES.some(x => x[0] === t)) ? `fx-new:${t}|${fid || ""}` : "";
-      if (!sp) return box(t === "folder" ? "Folders" : t ? TYPES[t].plural : "Everything", es.length, addBtn(t, add), part(k, es));
-      const ahead = es.filter(sp[2]), behind = es.filter(e => !sp[2](e)); let subOf = null;
-      if (t === "event") { // the next one first (shown with its next day), the latest past one first
-        const nx = new Map(ahead.map(e => [e, evAhead(e.x)]));
-        ahead.sort((p, q) => nx.get(p).localeCompare(nx.get(q)) || (p.x.allDay ? -1 : p.x.start || 0) - (q.x.allDay ? -1 : q.x.start || 0));
-        behind.sort((p, q) => (q.x.endDate || q.x.date).localeCompare(p.x.endDate || p.x.date));
-        subOf = e => nx.get(e) < TODAY_ISO ? "Now · until " + fmtShort(addIso(nx.get(e), isoDiff(e.x.date, e.x.endDate || e.x.date))) // under way since an earlier day
-          : fmtShort(nx.get(e)) + (e.x.allDay ? "" : ", " + fmtT(e.x.start)) + (e.x.rrule ? " · repeats" : "");
+      // search by name, open and done alike: the magnifier beside the "+" grows into a field, each letter narrows the lists (every match shows)
+      const q = (S.fxQ[k] || "").trim().toLowerCase(), hits = q ? es.filter(e => fxName(e.t, e.x).toLowerCase().includes(q)) : es, n = q ? `${hits.length} of ${es.length}` : es.length;
+      const P = (kk, l, so, co) => part(kk, l, so, co, !!q);
+      const seek = S.fxQOpen.has(k) ? `<span class="fx-q${S.fxQNew === k ? " is-new" : ""}">${ic("search", 14)}<input class="fx-qin" data-fxq="${k}" value="${esc(S.fxQ[k] || "")}" placeholder="Search ${what}" aria-label="Search ${what} by name" spellcheck="false" autocomplete="off"><button class="ib sm" data-a="fx-q:${k}" title="Close the search  ·  Esc">${ic("x", 13)}</button></span>`
+        : `<button class="ib fx-qb" data-a="fx-q:${k}" title="Search ${what} by name">${ic("search", 14)}</button>`;
+      const ord = t0 && whenOf[t] ? S.fxOrd[t] || "name" : null, ordBtn = ord ? `<button class="ib sm${ord !== "name" ? " on" : ""}" data-a="fx-ord:${t}" title="Sort${ord === "name" ? "" : ord === "next" ? ": upcoming first" : ": overdue first"}" aria-haspopup="menu">${ic("arrow-up-down", 14)}</button>` : "";
+      const lead = "", acts = ordBtn + seek + addBtn(t, add), none = q ? "No matches" : "";
+      if (t0 && t === "event") { // one list: the next one first (with its next day), then the rest of what is coming, then the past ones, the latest first
+        const nx = new Map(hits.map(e => [e, evAhead(e.x)])), up = hits.filter(e => nx.get(e) != null), past = hits.filter(e => nx.get(e) == null);
+        up.sort((a, b) => nx.get(a).localeCompare(nx.get(b)) || (a.x.allDay ? -1 : a.x.start || 0) - (b.x.allDay ? -1 : b.x.start || 0));
+        past.sort((a, b) => (b.x.endDate || b.x.date).localeCompare(a.x.endDate || a.x.date));
+        const subOf = e => { const d = nx.get(e); if (d == null) return "Past · " + fmtShort(e.x.date) + (e.x.endDate && e.x.endDate !== e.x.date ? " – " + fmtShort(e.x.endDate) : "");
+          return d < TODAY_ISO ? "Now · until " + fmtShort(addIso(d, isoDiff(e.x.date, e.x.endDate || e.x.date))) // under way since an earlier day
+            : fmtShort(d) + (e.x.allDay ? "" : ", " + fmtT(e.x.start)) + (e.x.rrule ? " · repeats" : ""); };
+        return box(title, n, acts, hits.length ? P(k, up.concat(past), subOf, e => nx.get(e) == null ? " is-over" : "") : `<div class="fx-none">${none}</div>`, "", lead);
       }
-      const col = ([label, , none], l, kk, cls2, sub2) => `<div class="fx-col${cls2}"><div class="fx-ch label-mono">${label}<span class="fx-cn">${l.length}</span></div>${l.length ? part(kk, l, sub2) : `<div class="fx-none">${none}</div>`}</div>`;
-      return box(TYPES[t].plural, es.length, addBtn(t, add), `<div class="fx-cols">${col(sp[0], ahead, k + ":a", "", subOf)}${col(sp[1], behind, k + ":b", " is-past")}</div>`, " is-split");
+      if (!sp) { // ordered by date, a deck says its next learning time and a subfolder its target
+        const l = byWhen(t, hits), dated = ord && ord !== "name" && (t === "deck" || t === "folder");
+        const subOf = dated ? e => { const d = whenOf[t](e.x); return [sub(e), d && (t === "deck" ? "Learn " : "Target ") + fmtShort(d)].filter(Boolean).join(" · "); } : null;
+        return box(title, n, acts, l.length ? P(k, l, subOf) : `<div class="fx-none">${none}</div>`, "", lead);
+      }
+      const ahead = byWhen(t, hits.filter(sp[2])), behind = hits.filter(e => !sp[2](e));
+      const col = ([label, empty], l, kk, cls2) => `<div class="fx-col${cls2}"><div class="fx-ch label-mono">${label}<span class="fx-cn">${l.length}</span></div>${l.length ? P(kk, l) : `<div class="fx-none">${none || empty}</div>`}</div>`;
+      return box(title, n, acts, `<div class="fx-cols">${col(sp[0], ahead, k + ":a", "")}${col(sp[1], behind, k + ":b", " is-past")}</div>`, " is-split", lead);
     };
     // in a folder by kind: ToDos beside events and goals beside notes (one alone takes the whole width), the other kinds below, the subfolders last
     const made = new Map(groups.map(g => [g[0], boxFor(g)])), PAIRED = ["todo", "event", "goal", "note", "folder"];
@@ -950,7 +976,7 @@
     const crumb = `<span class="fx-cr${fid ? "" : " cur"}" data-a="go:files/all" data-drop="">Files</span>` + path.map((p, n) => ` <span class="crumb-sep">›</span> <span class="fx-cr${n === path.length - 1 ? " cur" : ""}" data-a="openfolder:${p.id}" data-drop="${p.id}">${esc(p.name)}</span>`).join("");
     const nav = `<span class="fx-nav"><button class="ib" data-a="fx-back" title="Back"${S.fback.length ? "" : " disabled"}>${ic("chevron-left")}</button><button class="ib" data-a="fx-fwd" title="Forward"${S.ffwd.length ? "" : " disabled"}>${ic("chevron-right")}</button></span>`;
     const actions = `<div class="seg fx-view" role="group" aria-label="View"><button class="${list ? "" : "on"}" data-a="fx-view:grid" title="Icons" aria-pressed="${!list}">${ic("layout-grid", 14)}</button><button class="${list ? "on" : ""}" data-a="fx-view:list" title="List" aria-pressed="${list}">${ic("list", 14)}</button></div>
-      <button class="btn sm" data-a="fx-sort" title="Sort">${ic("arrow-up-down", 13)}${S.fsort === "name" ? "Name" : "Kind"}</button>
+      ${fid ? "" : `<button class="btn sm" data-a="fx-sort" title="Sort">${ic("arrow-up-down", 13)}${S.fsort === "name" ? "Name" : "Kind"}</button>`}
       ${fid ? `<button class="ib" data-a="fmenu:${fid}" title="More">${ic("ellipsis")}</button>` : ""}
       <button class="btn sm" data-a="fx-newfolder:${fid || ""}">${ic("folder-plus", 13)}New folder</button><button class="btn sm primary" data-a="qc:${fid || ""}">${ic("plus", 13)}New</button>`;
     const n = subs.length + items.length;
@@ -2908,17 +2934,295 @@
     if (parts[1] === "progress") return viewProgress();
     return viewFlashcards();
   }
-  function viewAI(parts) {
-    if (parts[1] === "home") return header("AI", { lead: ic("sparkles", 16, "var(--text-secondary)") }) + `<div class="ai-home"></div>`; // empty for now
-    const chat = D.chats.find(c => c.id === parts[1]);
-    const log = chat ? chat.log : [];
-    const sug = ["Summarise this week", "What is overdue?", "Draft release notes", "What is open per folder?"];
-    const inner = log.length ? log.map(m => `<div class="bubble ${m.me ? "me" : "ai"}">${m.me ? esc(m.text) : m.text}</div>`).join("")
-      : `<div class="empty" style="padding-top:12vh">${ic("sparkles", 40)}<h3>Ask about your workspace</h3><p>AI reads your work items, projects and notes. Answers stay inside ${esc(D.workspace.name)}.</p><div class="suggest">${sug.map(s => `<button class="chip" data-a="ask:${s}">${esc(s)}</button>`).join("")}</div></div>`;
-    return header(chat ? esc(chat.title) : "New chat", { lead: ic("sparkles", 16, "var(--text-secondary)"), actions: chat ? `${folderChip("chat", chat)}<button class="ib" data-a="imenu:chat|${chat.id}" title="More">${ic("ellipsis")}</button>` : "" }) +
-      `<div class="chat"><div class="log" id="chatlog"><div class="inner">${inner}</div></div>
-      <div class="composer"><div class="box"><textarea id="prompt" rows="1" placeholder="Ask anything…"></textarea><button class="ib round" data-a="send" title="Send  ⏎" style="background:var(--accent);color:var(--on-accent)">${ic("arrow-up")}</button></div></div></div>`;
+  /* ---------- AI chat: answers from the service set in .env (Groq, Mistral, …) through serve.js (/api/chat); the key stays on the server ----------
+     a chat is { id, title, log: [{ me, text, prompt? } | { md, err?, stopped? }], at }: the answer streams into md */
+  // the slash menu: a command asks at once (send), starts a prompt to finish (fill) or does something with the chat (run)
+  const AI_CMDS = [
+    { g: "Your workspace", k: "week", icon: "calendar-range", label: "Summarise this week", send: "Summarise my week: what got done, what is still open and what is coming up in the next 7 days." },
+    { g: "Your workspace", k: "today", icon: "sun", label: "Plan my day", send: "Plan my day: what should I do today and in which order? What can wait?" },
+    { g: "Your workspace", k: "overdue", icon: "alarm-clock", label: "What is overdue?", send: "What is overdue? List every overdue ToDo and goal with how late it is, the most urgent first." },
+    { g: "Your workspace", k: "deadlines", icon: "calendar-clock", label: "Upcoming deadlines", send: "What is due in the next 14 days (ToDos, events and goals)? In date order." },
+    { g: "Your workspace", k: "folders", icon: "folder-open", label: "What is open per folder?", send: "What is open per folder? Group the open ToDos and goals by folder." },
+    { g: "Your workspace", k: "goals", icon: "goal", label: "How are my goals going?", send: "How are my goals going? For each goal: progress, target date and whether it is on track." },
+    { g: "Your workspace", k: "release", icon: "megaphone", label: "Draft release notes", send: "Draft short release notes from the ToDos I finished recently." },
+    { g: "Write and learn", k: "explain", icon: "lightbulb", label: "Explain simply", hint: "a topic or a term", fill: "Explain simply: " },
+    { g: "Write and learn", k: "quiz", icon: "circle-help", label: "Quiz me", hint: "a topic or a note", fill: "Quiz me with 5 questions, one at a time, on: " },
+    { g: "Write and learn", k: "flashcards", icon: "gallery-vertical-end", label: "Make flashcards", hint: "from a text", fill: "Turn this into flashcards, one question and answer per line: " },
+    { g: "Write and learn", k: "summarise", icon: "list", label: "Summarise a text", hint: "paste the text", fill: "Summarise this in a few bullet points: " },
+    { g: "Write and learn", k: "rewrite", icon: "pencil-line", label: "Rewrite more clearly", hint: "paste the text", fill: "Rewrite this more clearly: " },
+    { g: "Write and learn", k: "translate", icon: "languages", label: "Translate", hint: "the language, then the text", fill: "Translate into " },
+    { g: "Write and learn", k: "email", icon: "mail", label: "Write an email", hint: "what it is about", fill: "Write a short email about: " },
+    { g: "Write and learn", k: "ideas", icon: "sparkles", label: "Brainstorm ideas", hint: "what for", fill: "Brainstorm 10 ideas for: " },
+    { g: "Chat", k: "new", icon: "square-pen", label: "New chat", run: () => go("ai/home") },
+    { g: "Chat", k: "rename", icon: "pencil", label: "Rename this chat", chat: true, run: c => aiRename(c.id) },
+    { g: "Chat", k: "trash", icon: "trash-2", label: "Move this chat to the trash", chat: true, run: c => { trashItem("chat", c.id); go("ai/home"); } },
+  ];
+  const AI_CHIPS = ["week", "overdue", "release", "folders"]; // the quick actions on an empty chat
+  const AI_ERR = {
+    "no-key": "The AI is not connected yet. Paste your API key right after <code>AI_API_KEY=</code> in the file <code>.env</code> in the Chameleon folder, save it, then try again.",
+    "bad-key": "The AI service did not accept the API key. Check <code>AI_API_KEY</code> in <code>.env</code> (nothing missing, no spaces), save, then try again.",
+    "no-plan": "The AI service accepted the key, but the account has no budget for the API. Add credit there, or set <code>AI_PROVIDER=groq</code> in <code>.env</code> for the free plan.",
+    "bad-model": "The model in <code>AI_MODEL</code> in <code>.env</code> does not exist at this service. Check its name, save, then try again.",
+    "bad-provider": "<code>AI_PROVIDER</code> in <code>.env</code> names a service Chameleon does not know. Use groq, mistral, deepinfra or cerebras.",
+    "too-long": "This chat has grown too long for the free plan. Start a new chat, or ask in fewer words.",
+    "rate-limit": "The free plan's limit is used up for the moment.",
+    "offline": "The AI service cannot be reached. Check the internet connection, then try again.",
+    "no-server": "The AI server is not running. Start Chameleon with <code>node app/serve.js</code>, then try again.",
+    "upstream": "The AI service ran into a problem. Try again in a moment.",
+  };
+  const aiWait = n => n < 90 ? n + " seconds" : n < 5400 ? Math.round(n / 60) + " minutes" : Math.round(n / 3600) + " hours";
+  const aiErrText = m => (AI_ERR[m.err] || AI_ERR.upstream) + (m.err === "rate-limit" ? m.wait ? " Try again in about " + aiWait(m.wait) + "." : " Wait a minute, then try again." : "");
+  const aiCurrent = () => { const [p, id] = S.route.split("/"); return p === "ai" ? D.chats.find(c => c.id === id) || null : null; };
+  const aiTitle = t => { t = t.replace(/\s+/g, " ").trim(); return t.length > 44 ? t.slice(0, 42).replace(/\s+\S*$/, "") + "…" : t; };
+
+  // a small Markdown reader for the answers: everything is escaped first, then only these marks turn into HTML
+  const mdInline = s => String(s).split(/(`[^`\n]+`)/).map((p, k) => k % 2 ? `<code>${esc(p.slice(1, -1))}</code>` : esc(p)
+    .replace(/\*\*(?=\S)(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^\w*])\*(?=\S)([^*\n]+?)\*(?!\w)/g, "$1<i>$2</i>")
+    .replace(/~~(.+?)~~/g, "<s>$1</s>")
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')).join("");
+  function mdHtml(src) {
+    const lines = String(src || "").replace(/\r/g, "").split("\n"), out = [], item = /^(\s*)([-*+•]|\d+[.)])\s+(.*)$/;
+    let i = 0, para = [];
+    const flush = () => { if (para.length) out.push(`<p>${para.map(mdInline).join("<br>")}</p>`); para = []; };
+    while (i < lines.length) {
+      const l = lines[i], nx = lines[i + 1] || "";
+      if (/^\s*(```|~~~)/.test(l)) { // code: up to the closing fence (while it streams, to the end)
+        flush(); const code = []; i++;
+        while (i < lines.length && !/^\s*(```|~~~)/.test(lines[i])) code.push(lines[i++]);
+        i++; out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`); continue;
+      }
+      if (!l.trim()) { flush(); i++; continue; }
+      const h = l.match(/^\s*(#{1,6})\s+(.*?)\s*#*\s*$/);
+      if (h) { flush(); const n = Math.min(6, h[1].length + 2); out.push(`<h${n}>${mdInline(h[2])}</h${n}>`); i++; continue; }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); out.push("<hr>"); i++; continue; }
+      if (/^\s*>/.test(l)) {
+        flush(); const q = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ""));
+        out.push(`<blockquote>${mdHtml(q.join("\n"))}</blockquote>`); continue;
+      }
+      if (l.includes("|") && nx.includes("|") && nx.includes("-") && !nx.replace(/[\s|:-]/g, "")) { // a table: a header row, then |---|---|
+        flush(); const cells = s => s.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim()), head = cells(l), rows = [];
+        i += 2; while (i < lines.length && lines[i].includes("|") && lines[i].trim()) rows.push(cells(lines[i++]));
+        out.push(`<div class="md-table"><table><thead><tr>${head.map(c => `<th>${mdInline(c)}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${mdInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+        continue;
+      }
+      if (item.test(l)) { // a list: indented items nest, indented lines continue the item above
+        flush(); const its = [];
+        while (i < lines.length) {
+          const L = lines[i], m = L.match(item);
+          if (m) { its.push({ ind: m[1].replace(/\t/g, "    ").length, ord: /\d/.test(m[2]), start: parseInt(m[2], 10), text: m[3] }); i++; continue; }
+          if (L.trim() && /^\s{2,}\S/.test(L) && its.length) { its[its.length - 1].text += "\n" + L.trim(); i++; continue; }
+          if (!L.trim() && item.test(lines[i + 1] || "")) { i++; continue; }
+          break;
+        }
+        out.push(mdList(its)); continue;
+      }
+      para.push(l.trim()); i++;
+    }
+    flush(); return out.join("");
   }
+  function mdList(its) {
+    let h = ""; const st = [];
+    its.forEach(it => {
+      while (st.length > 1 && it.ind < st[st.length - 1].ind) h += `</li></${st.pop().tag}>`;
+      const top = st[st.length - 1];
+      if (!top || it.ind > top.ind) { const tag = it.ord ? "ol" : "ul"; st.push({ ind: it.ind, tag }); h += `<${tag}${it.ord && it.start > 1 ? ` start="${it.start}"` : ""}>`; }
+      else h += "</li>";
+      h += `<li>${it.text.split("\n").map(mdInline).join("<br>")}`;
+    });
+    while (st.length) h += `</li></${st.pop().tag}>`;
+    return h;
+  }
+
+  // what the AI gets to read: a plain-text snapshot of the open space (on Start: of everything), small enough for a small model
+  function aiContext() {
+    const L = [];
+    try {
+      const here = x => !S.space || x.space === S.space, cut = (s, n) => (s = String(s || "").trim()).length > n ? s.slice(0, n - 1) + "…" : s;
+      const fname = id => { const f = id && folder(id); return f ? fpath(f.id).map(p => p.name).join(" / ") : ""; };
+      const inF = x => fname(x.folder) ? " · folder: " + fname(x.folder) : "";
+      const rel = d => { const n = Math.round((Date.parse(d) - Date.parse(TODAY_ISO)) / 864e5); return n === 0 ? "today" : n === 1 ? "tomorrow" : n === -1 ? "yesterday" : n < 0 ? -n + " days ago" : "in " + n + " days"; };
+      const day = d => new Date(d + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" }); // "Sun 13 Dec 2026": nothing left to work out
+      const when = d => day(d) + " (" + rel(d) + ")";
+      const time = e => e.allDay || e.start == null ? "" : " " + fmtT(e.start) + (e.end != null ? "–" + fmtT(e.end) : "");
+      const now = new Date(), sp = S.space && spaceById(S.space);
+      L.push(`Workspace snapshot${sp ? " of the space “" + sp.name + "”" : ""}. Today is ${day(TODAY_ISO)}; the time is ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}.`);
+      const fs = D.folders.filter(here);
+      if (fs.length) { L.push("", "## Folders"); fs.forEach(f => { const p = f.project && projTime(f); L.push("- " + fname(f.id) + (p ? " · target date: " + when(iso(p.date)) : "")); }); }
+      const td = D.todos.filter(here), open = td.filter(t => !t.done), done = td.filter(t => t.done);
+      const prio = t => { const p = t.prio && D.priorities.find(x => x.id === t.prio); return p ? " · priority: " + p.name : ""; };
+      const tline = t => { const d = dueIso(t); return "- " + cut(t.text, 160) + (d ? " · due: " + when(d) + (d < TODAY_ISO ? " · OVERDUE" : "") : " · no due date") + prio(t) + inF(t); };
+      open.sort((a, b) => (dueIso(a) || "9999").localeCompare(dueIso(b) || "9999"));
+      L.push("", `## Open ToDos (${open.length})`); open.slice(0, 150).forEach(t => L.push(tline(t)));
+      if (done.length) { L.push("", `## Done ToDos (${done.length}${done.length > 40 ? ", the last 40" : ""})`); done.slice(-40).forEach(t => L.push("- " + cut(t.text, 120) + inF(t))); }
+      const evs = D.events.filter(e => here(e) && !e.todo), lo = addIso(TODAY_ISO, -14), hi = addIso(TODAY_ISO, 120);
+      const one = evs.filter(e => !e.rrule && (e.endDate || e.date) >= lo && e.date <= hi).sort((a, b) => (a.date + (a.start || 0)).localeCompare(b.date + (b.start || 0)));
+      const rep = evs.filter(e => e.rrule);
+      if (one.length || rep.length) {
+        L.push("", "## Events (from 14 days ago to 4 months ahead)");
+        one.forEach(e => L.push("- " + cut(e.title || "(No title)", 120) + " · " + when(e.date) + (e.endDate && e.endDate !== e.date ? " until " + day(e.endDate) : "") + time(e) + (e.loc ? " · at " + e.loc : "") + inF(e)));
+        rep.forEach(e => { const n = evAhead(e); L.push("- " + cut(e.title || "(No title)", 120) + " · repeats " + (e.rrule.freq || "") + time(e) + (n ? " · next: " + when(n) : "") + inF(e)); });
+      }
+      const gs = D.horizons.filter(here), CONF = { on: "on track", risk: "at risk", off: "off track", idea: "just an idea" };
+      if (gs.length) {
+        L.push("", "## Goals");
+        gs.forEach(g => { const p = goalPct(g), st = g.steps || []; L.push("- " + cut(g.title, 140) + (goalDone(g) ? " · REACHED" : " · open") + (g.target ? " · target: " + when(g.target) : "") + (p != null ? ` · progress: ${p}% (${st.filter(s => s.done).length} of ${st.length} milestones)` : "") + (CONF[g.conf] ? " · " + CONF[g.conf] : "") + inF(g)); });
+      }
+      const ks = D.decks.filter(here);
+      if (ks.length) { L.push("", "## Flashcard decks"); ks.forEach(k => { const ev = deckEv(k.id), n = ev ? evAhead(ev) : null; L.push("- " + cut(k.name, 100) + " · " + (k.cards || []).length + " cards" + (n ? " · next learning time: " + when(n) : "") + inF(k)); }); }
+      const st = D.stickies.filter(here);
+      if (st.length) { L.push("", "## Stickies"); st.slice(0, 40).forEach(s => L.push("- " + cut(s.text, 200))); }
+      const ns = D.notes.filter(here);
+      if (ns.length) {
+        L.push("", "## Notes"); let room = 16000;
+        ns.forEach(n => { const body = cut(n.body, Math.max(200, Math.min(1500, room))); room -= body.length; L.push("", `### ${n.title || "Untitled"}${inF(n)}`, body || "(empty)"); });
+      }
+    } catch (e) { console.warn("AI context", e); }
+    return L.join("\n").slice(0, 40000);
+  }
+
+  function aiMsgHtml(m, i, chat) {
+    if (m.me) return `<div class="bubble me">${esc(m.text)}</div>`;
+    const last = !!chat && i === chat.log.length - 1, live = last && S.ai.busy === chat.id;
+    const err = m.err ? `<div class="ai-err">${ic("circle-alert", 15)}<span>${aiErrText(m)}</span>${last ? `<button class="btn sm" data-a="ai-retry">${ic("rotate-ccw", 13)}Try again</button>` : ""}</div>` : "";
+    const acts = live ? "" : m.md ? `<div class="ai-acts"><button class="ib sm" data-a="ai-copy:${i}" title="Copy">${ic("copy", 14)}</button>${m.stopped ? `<span class="ai-stopped">Stopped</span>` : ""}</div>`
+      : m.stopped ? `<div class="ai-acts"><span class="ai-stopped">Stopped</span></div>` : "";
+    return `<div class="bubble ai${live ? " is-live" : ""}">${m.md != null ? mdHtml(m.md) : m.text || ""}${live && !m.md ? `<span class="ai-dots" aria-label="Writing"><i></i><i></i><i></i></span>` : ""}${err}${acts}</div>`;
+  }
+  function viewAI(parts) {
+    const chat = parts[1] && parts[1] !== "home" && parts[1] !== "new" ? D.chats.find(c => c.id === parts[1]) || null : null, log = chat ? chat.log : [];
+    aiStatus();
+    const chips = AI_CHIPS.map(k => AI_CMDS.find(c => c.k === k)).map(c => `<button class="chip" data-a="ai-cmd:${c.k}">${esc(c.label)}</button>`).join("");
+    const setup = S.ai.ready === false ? `<div class="ai-setup">${ic("key-round", 16)}<div><b>Connect the AI</b><span>Paste your API key right after <code>AI_API_KEY=</code> in <code>.env</code> in the Chameleon folder and save. No restart needed.</span></div></div>` : "";
+    const inner = log.length ? log.map((m, i) => aiMsgHtml(m, i, chat)).join("")
+      : `<div class="empty ai-empty">${ic("sparkles", 40)}<h3>Ask about your workspace</h3><p>AI reads your work items, projects and notes. Answers stay inside ${esc(D.workspace.name)}.</p><div class="suggest">${chips}</div><div class="ai-hint">Type <span class="kbd">/</span> for more commands</div>${setup}</div>`;
+    const busy = !!chat && S.ai.busy === chat.id;
+    const title = chat ? `<span class="ai-title editable" contenteditable="true" data-edit="chat-title:${chat.id}" data-ph="Untitled chat" spellcheck="false">${esc(chat.title)}</span>` : "New chat";
+    return header(title, { lead: ic("sparkles", 16, "var(--text-secondary)"), actions: chat ? `${folderChip("chat", chat)}<button class="ib" data-a="go:ai/home" title="New chat">${ic("square-pen")}</button><button class="ib" data-a="imenu:chat|${chat.id}" title="More">${ic("ellipsis")}</button>` : "" }) +
+      `<div class="chat"><div class="log" id="chatlog"><div class="inner">${inner}</div></div>
+      <div class="composer"><div class="box"><textarea id="prompt" rows="1" placeholder="Ask anything…" aria-label="Message to the AI">${esc(S.ai.draft)}</textarea>
+        <button class="ib round ai-send${busy ? " is-stop" : ""}" data-a="${busy ? "ai-stop" : "send"}" title="${busy ? "Stop the answer" : "Send  ⏎"}">${busy ? `<span class="ai-stopsq"></span>` : ic("arrow-up")}</button></div>
+        <div class="ai-foot">${S.ai.ready && S.ai.model ? esc(S.ai.model) + (S.ai.provider ? " via " + esc(S.ai.provider) : "") + " · " : ""}AI can make mistakes. Check important answers.</div></div></div>`;
+  }
+  // the sidebar of the AI area: the chats, last used first, by day
+  function aiChatList() {
+    if (!D.chats.length) return `<div class="nav sub empty-sub" style="padding-left:8px"><span class="lbl">No chats yet</span></div>`;
+    const t0 = new Date().setHours(0, 0, 0, 0), day = 864e5, when = c => { const a = c.at || 0; return a >= t0 ? "Today" : a >= t0 - day ? "Yesterday" : a >= t0 - 7 * day ? "Previous 7 days" : "Older"; };
+    let g = "";
+    return D.chats.slice().sort((a, b) => (b.at || 0) - (a.at || 0)).map(c => {
+      const w = when(c), head = w !== g ? `<div class="sb-when">${g = w}</div>` : "";
+      return head + `<button class="nav ai-chat${S.route === "ai/" + c.id ? " active" : ""}" data-a="go:ai/${c.id}" title="${esc(c.title || "Untitled chat")}">${ic(S.ai.busy === c.id ? "loader-circle" : "message-square", 16)}<span class="lbl">${esc(c.title || "Untitled chat")}</span><span class="more" data-a="imenu:chat|${c.id}" title="More">${ic("ellipsis", 14)}</span></button>`;
+    }).join("");
+  }
+  // is a key in .env? asked again at most every few seconds, so a key pasted in shows up without a reload
+  let aiAsked = 0;
+  function aiStatus() {
+    if (Date.now() - aiAsked < 4000) return; aiAsked = Date.now();
+    fetch("/api/ai/status", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null).then(j => {
+      const ready = !!(j && j.ready); S.ai.model = j && j.model || ""; S.ai.provider = j && j.provider || "";
+      if (ready !== S.ai.ready) { S.ai.ready = ready; if (S.route.startsWith("ai/")) aiRender(); }
+    });
+  }
+  const aiGrow = p => { p.style.height = "auto"; p.style.height = Math.min(p.scrollHeight, 220) + "px"; };
+  function aiAfterRender() { const p = document.getElementById("prompt"); if (p && p.value) aiGrow(p); }
+  // draw again without losing the message being typed: focus, caret and an open slash menu stay
+  function aiRender() {
+    const p = document.getElementById("prompt"), had = !!p && document.activeElement === p, a = p ? p.selectionStart : 0, b = p ? p.selectionEnd : 0;
+    render();
+    const q = document.getElementById("prompt");
+    if (q && had) { q.focus(); q.setSelectionRange(Math.min(a, q.value.length), Math.min(b, q.value.length)); aiSlashSync(q); } else S.ai.slash = null;
+  }
+  function aiRename(id) { if (S.route !== "ai/" + id) go("ai/" + id); focusEdit(`[data-edit="chat-title:${id}"]`); }
+  // send a message: a new chat when none is open; text is what the chat shows, prompt (from a command) what the AI is asked
+  function aiSend(text, prompt) {
+    text = String(text || "").trim(); if (!text) return;
+    if (S.ai.busy) return toast("Wait for the answer or stop it first");
+    aiSlashClose();
+    let chat = aiCurrent();
+    if (!chat) { chat = { id: uid("c"), title: aiTitle(text), log: [], at: Date.now() }; D.chats.unshift(chat); }
+    else if (!chat.log.length && (!chat.title || chat.title === "New chat")) chat.title = aiTitle(text);
+    chat.log.push(prompt ? { me: true, text, prompt } : { me: true, text });
+    S.ai.draft = "";
+    aiAsk(chat);
+  }
+  function aiAsk(chat) {
+    const m = { md: "" };
+    chat.log.push(m); chat.at = Date.now(); S.ai.busy = chat.id;
+    if (S.route !== "ai/" + chat.id) go("ai/" + chat.id); else aiRender();
+    aiStream(chat, m);
+  }
+  async function aiStream(chat, m) {
+    const ctl = S.ai.ctl = new AbortController(), hist = [];
+    chat.log.forEach(x => { // the conversation so far; failed and empty answers are left out, turns in a row by the same side are joined
+      if (x === m || (!x.me && (x.err || !x.md && x.md != null))) return;
+      const role = x.me ? "user" : "assistant", content = String(x.me ? x.prompt || x.text : x.md != null ? x.md : String(x.text || "").replace(/<[^>]+>/g, " ")).trim();
+      if (!content) return;
+      const prev = hist[hist.length - 1];
+      if (prev && prev.role === role) prev.content += "\n\n" + content; else hist.push({ role, content });
+    });
+    let raf = 0;
+    try {
+      const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: hist, context: aiContext() }), signal: ctl.signal });
+      if (!r.ok) { const j = await r.json().catch(() => null), e = new Error("ai"); e.code = j && AI_ERR[j.error] ? j.error : r.status === 404 && !j ? "no-server" : "upstream"; e.wait = j && j.wait; throw e; }
+      if (S.ai.ready !== true) S.ai.ready = true;
+      const rd = r.body.getReader(), dec = new TextDecoder();
+      for (;;) {
+        const { done, value } = await rd.read(); if (done) break;
+        m.md += dec.decode(value, { stream: true });
+        if (!raf) raf = requestAnimationFrame(() => { raf = 0; aiPaint(chat, m); });
+      }
+      m.md += dec.decode();
+      if (!m.md.trim()) m.err = "upstream";
+    } catch (e) {
+      if (e.name === "AbortError") m.stopped = true;
+      else { m.err = e.code || (e instanceof TypeError ? "no-server" : "upstream"); if (e.wait) m.wait = e.wait; if (m.err === "no-key") S.ai.ready = false; }
+    }
+    if (raf) cancelAnimationFrame(raf);
+    if (S.ai.ctl === ctl) { S.ai.busy = null; S.ai.ctl = null; }
+    chat.at = Date.now(); save();
+    if (S.route.startsWith("ai/")) aiRender();
+  }
+  // while the answer streams only its bubble is drawn again; the log follows it unless you scrolled up
+  function aiPaint(chat, m) {
+    if (S.route !== "ai/" + chat.id) return;
+    const b = document.querySelector("#chatlog .bubble.ai.is-live"), log = document.getElementById("chatlog"); if (!b || !log) return;
+    const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    b.innerHTML = mdHtml(m.md);
+    if (stick) log.scrollTop = log.scrollHeight;
+  }
+  function aiRun(c, p) {
+    if (!c) return;
+    aiSlashClose();
+    p = p || document.getElementById("prompt");
+    if (c.send) { S.ai.draft = ""; return aiSend(c.label, c.send); }
+    if (c.run) { const ch = aiCurrent(); S.ai.draft = ""; if (p) { p.value = ""; aiGrow(p); } if (c.chat && !ch) return; return c.run(ch); }
+    S.ai.draft = c.fill; // the start of a prompt to finish
+    if (p) { p.value = c.fill; aiGrow(p); p.focus(); p.setSelectionRange(p.value.length, p.value.length); }
+  }
+  // the slash menu: "/" at the start of a message lists the commands, the letters after it narrow them down
+  const aiSlashList = q => { const s = q.toLowerCase(), chat = aiCurrent(); return AI_CMDS.filter(c => (!c.chat || chat) && (!s || c.k.startsWith(s) || c.label.toLowerCase().split(/[^a-z]+/).some(w => w.startsWith(s)))); };
+  function aiSlashSync(p) {
+    const m = /^\/(\S*)$/.exec(p.value), list = m ? aiSlashList(m[1]) : [];
+    if (!list.length) return aiSlashClose();
+    const was = S.ai.slash && S.ai.slash.list[S.ai.slash.i], i = Math.max(0, list.indexOf(was));
+    S.ai.slash = { list, i };
+    let el = document.querySelector(".ai-slash");
+    if (!el) { el = document.createElement("div"); el.className = "ai-slash"; el.setAttribute("role", "listbox"); el.setAttribute("aria-label", "Commands"); p.closest(".composer").prepend(el); }
+    let g = "", h = "";
+    list.forEach((c, n) => {
+      if (c.g !== g) h += `<div class="ai-slash-g label-mono">${esc(g = c.g)}</div>`;
+      h += `<div class="ai-slash-i${n === i ? " on" : ""}" role="option" aria-selected="${n === i}" data-slash="${n}">${ic(c.icon, 16)}<span class="t">${esc(c.label)}</span>${c.hint ? `<span class="h">${esc(c.hint)}</span>` : ""}<span class="k">/${c.k}</span></div>`;
+    });
+    el.innerHTML = h;
+    const on = el.querySelector(".on"); if (on) on.scrollIntoView({ block: "nearest" });
+  }
+  function aiSlashMark(n) {
+    if (!S.ai.slash) return; S.ai.slash.i = n;
+    document.querySelectorAll(".ai-slash-i").forEach(el => { const on = +el.dataset.slash === n; el.classList.toggle("on", on); el.setAttribute("aria-selected", on); if (on) el.scrollIntoView({ block: "nearest" }); });
+  }
+  const aiSlashMove = d => { const s = S.ai.slash; if (s) aiSlashMark((s.i + d + s.list.length) % s.list.length); };
+  function aiSlashClose() { S.ai.slash = null; const el = document.querySelector(".ai-slash"); if (el) el.remove(); }
   const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
   const WEEKDAYS = "Mon Tue Wed Thu Fri Sat Sun".split(" ");
   const TODAY_IDX = (TODAY.getDay() + 6) % 7; // weekday column of "today" in the time sheet
@@ -4586,6 +4890,17 @@
     const el = e.target.closest(".cal-main [data-occ]"); if (!el) return;
     e.preventDefault(); occMenu({ getBoundingClientRect: () => ({ left: e.clientX, top: e.clientY, bottom: e.clientY }) }, el.dataset.occ);
   });
+  // a folder box's search: the lists follow each letter, the field keeps its caret; Esc, the ✕ or a click anywhere outside the field closes it
+  document.addEventListener("input", e => {
+    const k = e.target.dataset && e.target.dataset.fxq; if (k == null) return;
+    const pos = e.target.selectionStart; S.fxQ[k] = e.target.value; render();
+    const q = document.querySelector(`[data-fxq="${k}"]`); if (q) { q.focus(); q.setSelectionRange(pos, pos); }
+  });
+  document.addEventListener("pointerdown", e => {
+    if (!S.fxQOpen.size) return;
+    [...S.fxQOpen].forEach(k => { const f = document.querySelector(`[data-fxq="${k}"]`), q = f && f.closest(".fx-q"); if (!q || !q.contains(e.target)) A["fx-q"](k); });
+  }, true);
+  document.addEventListener("keydown", e => { const k = e.target.dataset && e.target.dataset.fxq; if (k == null || e.key !== "Escape") return; e.preventDefault(); e.stopPropagation(); A["fx-q"](k); }, true);
   document.addEventListener("input", e => { // filtering the decks: the list follows each letter, the field keeps its caret
     if (e.target.id !== "fc-q") return;
     const pos = e.target.selectionStart; S.fcQ = e.target.value; render();
@@ -4743,7 +5058,7 @@
     });
     if (sbKeep) root.querySelector(".sidebar").scrollTop = sbKeep;
     if (sameRoute) { const s = root.querySelector(".content .scroll"); if (s) { s.scrollTop = keep; s.scrollLeft = keepL; } }
-    calAfterRender(); tlAfterRender(); ibxAfterRender(); nbAfterRender(); cvAfterRender(); fcAfterRender();
+    calAfterRender(); tlAfterRender(); ibxAfterRender(); nbAfterRender(); cvAfterRender(); fcAfterRender(); aiAfterRender();
     const stk = !sameRoute && root.querySelector(".sticky-card.sel"); if (stk) stk.scrollIntoView({ block: "nearest" });
     const log = document.getElementById("chatlog"); if (log) log.scrollTop = log.scrollHeight;
     const alog = document.getElementById("asstlog"); if (alog) alog.scrollTop = alog.scrollHeight;
@@ -4780,12 +5095,13 @@
     if (route === "pin/calendar" && S.route !== route) S.cal.scroll = true;
     if (route !== S.route) { // Files: back and forward, and coming back out of a folder selects it
       if (fxRoute(route) && !S.fnav) { S.fback = fxRoute(S.route) ? S.fback.concat(S.route).slice(-50) : S.route ? [S.route] : []; S.ffwd = []; } // from another page: back leads there, nothing ahead
+      if (route !== S.route) { S.fxQ = {}; S.fxQOpen.clear(); }
       S.fsel = fxRoute(S.route) && fxRoute(route) && S.route.startsWith("folder/") ? "folder:" + S.route.split("/")[1] : null;
       S.frename = null;
     }
     if (route !== S.route) S.panel = null;
     S.route = route; closeMenu(); closeCalPop(true); render();
-    if (route === "ai/new") setTimeout(() => { const p = document.getElementById("prompt"); p && p.focus(); });
+    if (route.startsWith("ai/")) setTimeout(() => { const p = document.getElementById("prompt"); if (p) { p.focus(); p.setSelectionRange(p.value.length, p.value.length); } });
   }
 
   /* ---------- menus ---------- */
@@ -5054,6 +5370,7 @@
     const T = TYPES[t];
     openMenu(el, [
       ...(lead || (t === "todo" ? todoMenuItems(el, x) : [{ icon: T.icon(x), label: "Open", run: () => openItem(t, id) }])),
+      ...(t === "chat" ? [{ icon: "pencil", label: "Rename", run: () => aiRename(id) }] : []),
       { icon: "folder-input", label: "Move to folder…", run: () => folderPicker(el, x.folder || null, fid => moveItem(t, id, fid)) },
       ...(D.spaces.length > 1 ? [{ icon: "layers", label: "Move to space…", run: () => spacePicker(el, x.space, sp => moveToSpace(t, id, sp)) }] : []),
       { icon: "tag", label: "Tags" + ((x.tags || []).length ? "  ·  " + x.tags.join(", ") : "") + "…", run: () => tagPicker(el, x.tags || [], tags => { tagsSet(x, tags); if ("updated" in x) x.updated = "now"; render(); }) },
@@ -5389,7 +5706,7 @@
   function createItem(t, fid = null, name = "") {
     if (t === "time") return openTimeDialog(fid);
     if (t === "project") return openCreate({ t: "folder", folder: fid, target: addIso(TODAY_ISO, 30) });
-    if (t === "chat") { const id = uid("c"); D.chats.unshift({ id, title: "New chat", log: [], folder: fid }); return go("ai/" + id); }
+    if (t === "chat") { const id = uid("c"); D.chats.unshift({ id, title: "New chat", log: [], folder: fid, at: Date.now() }); return go("ai/" + id); }
     if (NEW_TYPES.some(x => x[0] === t)) openCreate({ t, folder: fid, name });
   }
   // the "+" buttons and the C key: "New", with the type that fits where they sit
@@ -5526,13 +5843,7 @@
     S.asst.draft = ""; render(); focusAsst();
   }
   function focusAsst() { setTimeout(() => { const p = document.getElementById("asst-prompt"); if (p) { p.focus(); p.setSelectionRange(p.value.length, p.value.length); } }); }
-  function ask(text) {
-    if (!text.trim()) return;
-    let chat = D.chats.find(c => "ai/" + c.id === S.route);
-    if (!chat) { chat = { id: "c" + S.chatSeq++, title: text.slice(0, 32), log: [] }; D.chats.unshift(chat); }
-    chat.log.push({ me: true, text }, { me: false, text: answer(text) });
-    go("ai/" + chat.id);
-  }
+  function ask(text) { aiSend(text); }
 
   /* ---------- actions ---------- */
 
@@ -5564,6 +5875,21 @@
       m.delete(v); const rows = [...btn.closest(".fx-col, .fx-box").querySelectorAll("[data-fsel]")]; if (rows.findIndex(x => x.classList.contains("sel")) >= FX_MAX) { S.fsel = null; S.frename = null; }
       const y = btn.getBoundingClientRect().top; render(); // closing: the button stays under the pointer
       const nb = document.querySelector(`[data-a="fx-more:${v}"]`), sc = nb && nb.closest(".scroll"); if (sc) sc.scrollTop += nb.getBoundingClientRect().top - y; },
+    // a box's search: open it (the field takes the focus), or close it and show everything again
+    "fx-q": (v) => {
+      if (!S.fxQOpen.has(v)) { S.fxQOpen.add(v); S.fxQNew = v; render(); S.fxQNew = null; const i = document.querySelector(`[data-fxq="${v}"]`); if (i) i.focus(); return; }
+      const f = document.querySelector(`[data-fxq="${v}"]`), q = f && f.closest(".fx-q"); if (q && q.classList.contains("is-closing")) return;
+      let gone = false; const close = () => { if (gone) return; gone = true; S.fxQOpen.delete(v); delete S.fxQ[v]; render(); };
+      if (!q || matchMedia("(prefers-reduced-motion: reduce)").matches) return close();
+      if (f === document.activeElement) f.blur();
+      q.classList.add("is-closing"); q.addEventListener("animationend", e => { if (e.target === q) close(); }); setTimeout(close, 320);
+    },
+    "fx-ord": (v, el) => {
+      const opts = v === "deck" ? [["name", "a-large-small", "Name"], ["next", "calendar-clock", "Next learning time first"]]
+        : [["name", "a-large-small", "Name"], ["next", "calendar-clock", "Upcoming first"], ["late", "history", "Overdue first"]];
+      openMenu(el, [{ head: { todo: "Sort open ToDos", goal: "Sort open goals", folder: "Sort folders by target", deck: "Sort decks" }[v] || "Sort" },
+        ...opts.map(([k, icon, label]) => ({ icon, label, check: (S.fxOrd[v] || "name") === k, run: () => { S.fxOrd[v] = k; store.set("fxOrd", S.fxOrd); render(); } }))]);
+    },
     "fx-new": (v) => { const [t, fid] = v.split("|"); createItem(t, fid || null); },
     sec: (k) => { S.closedSecs.has(k) ? S.closedSecs.delete(k) : S.closedSecs.add(k); store.set("closedSecs", [...S.closedSecs]); render(); },
     collapse: () => { S.collapsed = !S.collapsed; sbPeek = false; render(); },
@@ -5852,7 +6178,11 @@
     pref: (k) => { S.prefs[k] = !S.prefs[k]; render(); },
     savews: () => { const v = document.getElementById("wsname").value.trim(); if (v) { D.workspace.name = v; D.workspace.initial = v[0].toUpperCase(); } render(); toast("Workspace saved"); },
     ask: (v) => ask(v),
-    send: () => { const p = document.getElementById("prompt"); ask(p.value); },
+    send: () => { const p = document.getElementById("prompt"); if (p) aiSend(p.value); },
+    "ai-cmd": (v) => aiRun(AI_CMDS.find(c => c.k === v)),
+    "ai-stop": () => { if (S.ai.ctl) S.ai.ctl.abort(); },
+    "ai-retry": () => { const chat = aiCurrent(); if (!chat || S.ai.busy) return; const l = chat.log[chat.log.length - 1]; if (l && !l.me) chat.log.pop(); if (chat.log.length && chat.log[chat.log.length - 1].me) aiAsk(chat); else render(); },
+    "ai-copy": (v) => { const chat = aiCurrent(), m = chat && chat.log[+v]; if (m && m.md) navigator.clipboard.writeText(m.md).then(() => toast("Copied"), () => toast("Could not copy")); },
     // the space switcher: Start, every space, a new one; then the open space's own settings and the workspace's
     wsmenu: (v, el) => openMenu(el, [
       { lead: START_TILE(16), label: "Start", check: !S.space, kbd: S.space ? ["0"] : null, run: () => go("start") },
@@ -6299,7 +6629,12 @@
 
   // keep the assistant draft across re-renders
   document.addEventListener("input", e => { const ed = e.target.dataset && e.target.dataset.edit || ""; if (ed.startsWith("goal-title:")) document.querySelectorAll(`[data-gt="${ed.slice(11)}"]`).forEach(n => n.textContent = e.target.innerText.trim()); if (ed.startsWith("todo-text:")) document.querySelectorAll(`[data-tt="${ed.slice(10)}"]`).forEach(n => n.textContent = e.target.innerText.trim());
-    if (e.target.id === "asst-prompt") S.asst.draft = e.target.value; if (e.target.id === "dump-text") S.dump.text = e.target.value; });
+    if (e.target.id === "asst-prompt") S.asst.draft = e.target.value; if (e.target.id === "dump-text") S.dump.text = e.target.value;
+    if (e.target.id === "prompt") { S.ai.draft = e.target.value; aiGrow(e.target); aiSlashSync(e.target); } });
+  // the slash menu by mouse: a press picks (the field keeps the focus), hovering marks; leaving the field closes it
+  document.addEventListener("pointerdown", e => { const it = e.target.closest && e.target.closest("[data-slash]"); if (!it || !S.ai.slash) return; e.preventDefault(); aiRun(S.ai.slash.list[+it.dataset.slash]); });
+  document.addEventListener("pointerover", e => { const it = e.target.closest && e.target.closest("[data-slash]"); if (it && S.ai.slash && +it.dataset.slash !== S.ai.slash.i) aiSlashMark(+it.dataset.slash); });
+  document.addEventListener("focusout", e => { if (e.target.id === "prompt") aiSlashClose(); });
 
   // inline edits (titles, descriptions, notes) save on blur
   document.addEventListener("focusout", e => {
@@ -6332,6 +6667,7 @@
       const tile = el.closest("[data-fsel]"); if (tile) { tile.setAttribute("draggable", "true"); tile.title = f.name; }
       document.querySelectorAll(`.sidebar [data-a="openfolder:${id}"] .lbl`).forEach(x => x.textContent = f.name);
     }
+    if (kind === "chat-title") { const ch = D.chats.find(x => x.id === id); if (ch) { if (text) ch.title = text; else el.textContent = ch.title; document.querySelectorAll(`.sidebar [data-a="go:ai/${id}"] .lbl`).forEach(x => x.textContent = ch.title); } }
     if (kind === "deck-name") { const k = find("deck", id); if (k) { if (text) k.name = text; else el.textContent = k.name; } }
     if (kind === "board-name") { const b = board(id); if (b) { if (text) b.name = text; else el.textContent = b.name; document.querySelectorAll(`.sidebar [data-a="go:plan/boards/${id}"] .lbl`).forEach(x => x.textContent = b.name); } }
     if (kind === "bcol-name") { const b = board(id), c = b && b.cols.find(x => x.id === n); if (c) { if (text) c.name = text; else el.textContent = c.name; } }
@@ -6351,6 +6687,13 @@
       if (e.key === "Enter" && !e.shiftKey && e.target.classList.contains("dk-f-a")) { e.preventDefault(); A["dk-save"](); return; }
       if (e.key === "Enter" && !e.shiftKey && e.target.classList.contains("dk-f-q")) { e.preventDefault(); const t = e.target.closest("[data-dk-form]").querySelector(".dk-f-a"); t.focus(); t.setSelectionRange(t.value.length, t.value.length); return; } // the caret at the end of the back
     }
+    if (e.target.id === "prompt") { // the AI chat
+      const sl = S.ai.slash;
+      if (sl && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); aiSlashMove(e.key === "ArrowDown" ? 1 : -1); return; }
+      if (sl && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) { e.preventDefault(); aiRun(sl.list[sl.i], e.target); return; }
+      if (sl && e.key === "Escape") { e.preventDefault(); aiSlashClose(); return; }
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); aiSend(e.target.value); return; }
+    }
     if (e.key === "Escape" && /^folder-name:/.test((e.target.dataset && e.target.dataset.edit) || "")) { const f = folder(e.target.dataset.edit.split(":")[1]); if (f) e.target.textContent = f.name; e.target.blur(); return; }
     if (e.key === "Escape") { if (menuEl) closeMenu(); else if (layer) closeLayer(); else if (calPop) closeCalPop(); else if (typing) e.target.blur(); else if (S.panel) closePanel(); return; }
     if (e.altKey && layer && S.draft && layer.querySelector(".nd") && /^Digit[1-9]$/.test(e.code)) { e.preventDefault(); const T = newTypes(S.draft.space)[+e.code.slice(5) - 1]; if (T) setCreateType(T[0]); return; }
@@ -6360,7 +6703,7 @@
       if (g && text) { (g.steps = g.steps || []).push({ id: uid("gs"), text, done: false }); render(); const n = document.getElementById("gs-new"); n && n.focus(); }
       return;
     }
-    if (e.key === "Enter" && e.target.dataset && /^(goal-title|goal-step|board-name|bcol-name|folder-name|deck-name):/.test(e.target.dataset.edit || "")) { e.preventDefault(); e.target.blur(); return; }
+    if (e.key === "Enter" && e.target.dataset && /^(goal-title|goal-step|board-name|bcol-name|folder-name|deck-name|chat-title):/.test(e.target.dataset.edit || "")) { e.preventDefault(); e.target.blur(); return; }
     if (e.target.id === "bk-edit" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.blur(); return; }
     if (e.target.id === "sp-name" && e.key === "Enter") { e.preventDefault(); e.target.blur(); return; }
     if (layer && layer.querySelector(".cal-ed") && ((e.metaKey || e.ctrlKey) && e.key === "Enter" || (e.target.id === "ce-title" && e.key === "Enter"))) { e.preventDefault(); saveEd(); return; }
@@ -6376,7 +6719,6 @@
     if (e.target.id === "cal-q" && e.key === "Enter") { e.preventDefault(); return; }
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && layer && S.draft && layer.querySelector(".nd")) { e.preventDefault(); submitCreate(); return; }
     if (e.target.id === "fd-name" && e.key === "Enter") { e.preventDefault(); saveFolderDialog(); return; }
-    if (e.target.id === "prompt" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(e.target.value); return; }
     if (e.target.id === "tutor-prompt" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); tutorAsk(e.target.value); return; }
     if (e.target.id === "asst-prompt" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); askPanel(e.target.value); return; }
     if (e.target.id === "dtitle" && e.key === "Enter") { e.preventDefault(); submitCreate(); return; }
